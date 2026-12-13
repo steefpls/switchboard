@@ -30,13 +30,17 @@ jobs:
       - name: Build
         run: cargo build --release
 
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+
       - name: Package (portable exe + NSIS installer)
         shell: pwsh
         run: |
           $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/switchboard.exe dist/Switchboard.exe
-          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /V2 "/DVERSION=$v" "/DEXE=$PWD\target\release\switchboard.exe" "/DOUT=$PWD\dist\Switchboard_${v}_x64-setup.exe" installer\switchboard.nsi
+          $nsis = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:ProgramFiles\NSIS\makensis.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          & $nsis /V2 "/DVERSION=$v" "/DEXE=$PWD\target\release\switchboard.exe" "/DOUT=$PWD\dist\Switchboard_${v}_x64-setup.exe" installer\switchboard.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist
 
