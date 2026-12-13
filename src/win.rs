@@ -4,9 +4,11 @@
 //! `with_shell`; if the shell is already borrowed (a Win32 call made while handling
 //! another message re-entered us) the message is queued and handled right after.
 
+use crate::config::{self, Geom};
 use crate::ctl::{Ctl, Osd, RealBackend};
 use crate::gui::app::App;
 use crate::gui::color::Color;
+use crate::gui::compact::{COMPACT_MAX_H, COMPACT_MIN_H, COMPACT_W};
 use crate::gui::driver::Driver;
 use crate::gui::gfx::{Gfx, Surface};
 use crate::gui::ui::Cursor;
@@ -34,6 +36,9 @@ const MIN_W: f32 = 700.0;
 const MIN_H: f32 = 480.0;
 const TITLEBAR: f32 = 44.0;
 const WINBTNS: f32 = 92.0;
+/// the compact titlebar has one more button (back to the full window)
+const WINBTNS_COMPACT: f32 = 132.0;
+const COMPACT_H0: f32 = 420.0;
 const RESIZE: f32 = 6.0;
 const TIMER_SIZEMOVE: usize = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -45,6 +50,8 @@ thread_local! {
     static QUEUE: RefCell<Vec<(HWND, u32, WPARAM, LPARAM)>> = const { RefCell::new(Vec::new()) };
     /// (scale, client width in DIPs, caption enabled) for WM_NCHITTEST, which must answer synchronously.
     static CAPTION: Cell<(f32, f32, bool)> = const { Cell::new((1.0, 0.0, true)) };
+    /// the main window is in compact mode: fixed width, no resize borders, no maximise
+    static COMPACT: Cell<bool> = const { Cell::new(false) };
     static CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Default) };
     static CLOCK: Cell<(i64, f64)> = const { Cell::new((0, 0.0)) };
     static CURSORS: RefCell<Option<[HCURSOR; 4]>> = const { RefCell::new(None) };
@@ -89,6 +96,25 @@ fn hi(l: LPARAM) -> i32 {
     ((l.0 >> 16) & 0xFFFF) as u16 as i16 as i32
 }
 
+/// The work area (and DPI scale) of the monitor nearest to a window rectangle.
+fn work_area(r: &RECT) -> (RECT, f32) {
+    unsafe {
+        let mon = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        (mi.rcWork, dx as f32 / 96.0)
+    }
+}
+
+/// Shrink and move a window rectangle (x, y, w, h in pixels) so it lies inside a work area.
+fn fit_in(wa: &RECT, x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
+    let w = w.min(wa.right - wa.left);
+    let h = h.min(wa.bottom - wa.top);
+    (x.clamp(wa.left, wa.right - w), y.clamp(wa.top, wa.bottom - h), w, h)
+}
+
 fn mods_now() -> u32 {
     let down = |vk: VIRTUAL_KEY| unsafe { GetKeyState(vk.0 as i32) } < 0;
     let mut m = 0;
@@ -119,6 +145,9 @@ struct MainWin {
     busy: bool,
     dirty: bool,
     shown: bool,
+    compact: bool,
+    /// inside the modal move/size loop: leave the window's size alone
+    sizing: bool,
 }
 
 struct OsdWin {
@@ -230,6 +259,7 @@ impl Shell {
             return;
         }
         self.exit = true;
+        self.save_geom();
         if let Some(m) = self.main.take() {
             unsafe {
                 let _ = DestroyWindow(m.hwnd);
@@ -276,9 +306,27 @@ impl Shell {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(mon, &mut mi);
             let wa = mi.rcWork;
-            let (w, h) = ((MAIN_W * scale).round() as i32, (MAIN_H * scale).round() as i32);
-            let x = wa.left + ((wa.right - wa.left) - w) / 2;
-            let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
+            let (compact, saved) = {
+                let st = ctl.st.lock();
+                let c = st.cfg.settings.compact();
+                (c, if c { st.cfg.window.compact } else { None })
+            };
+            let (w, h) = if compact {
+                ((COMPACT_W * scale).round() as i32, (saved.map_or(COMPACT_H0, |g| g.h) * scale).round() as i32)
+            } else {
+                ((MAIN_W * scale).round() as i32, (MAIN_H * scale).round() as i32)
+            };
+            // the compact window comes back where it was left; the full one opens by the mouse
+            let (x, y) = match saved {
+                Some(g) => (g.x, g.y),
+                None => (wa.left + ((wa.right - wa.left) - w) / 2, wa.top + ((wa.bottom - wa.top) - h) / 2),
+            };
+            let (x, y, w, h) = if compact {
+                fit_in(&work_area(&RECT { left: x, top: y, right: x + w, bottom: y + h }).0, x, y, w, h)
+            } else {
+                (x, y, w, h)
+            };
+            COMPACT.with(|c| c.set(compact));
             let hwnd = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
                 w!("Switchboard.Main"),
@@ -338,10 +386,13 @@ impl Shell {
                 busy: true,
                 dirty: true,
                 shown: false,
+                compact,
+                sizing: false,
             });
             self.apply_dark();
             // the window is revealed when app-in starts (render_main), as ui_ready did
             self.render_main();
+            self.sync_window_mode();
             ctl.audio.metering(true);
         }
         Ok(())
@@ -362,6 +413,7 @@ impl Shell {
     }
 
     fn close_main(&mut self) {
+        self.save_geom();
         let Some(m) = self.main.take() else { return };
         let ctl = self.ctl.clone();
         std::thread::spawn(move || ctl.on_main_closed());
@@ -459,6 +511,102 @@ impl Shell {
             m.dirty = true;
         }
         self.gfx = Some(g);
+    }
+
+    /// Remember where the window is, for the mode it is in now.
+    fn save_geom(&self) {
+        let Some(m) = &self.main else { return };
+        unsafe {
+            if m.minimized || IsIconic(m.hwnd).as_bool() || IsZoomed(m.hwnd).as_bool() {
+                return;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(m.hwnd, &mut r).is_err() {
+                return;
+            }
+            let g = Geom {
+                x: r.left,
+                y: r.top,
+                w: (r.right - r.left) as f32 / m.scale,
+                h: (r.bottom - r.top) as f32 / m.scale,
+            };
+            let mut st = self.ctl.st.lock();
+            let slot = if m.compact { &mut st.cfg.window.compact } else { &mut st.cfg.window.full };
+            if *slot != Some(g) {
+                *slot = Some(g);
+                config::save(&st.cfg);
+            }
+        }
+    }
+
+    /// Height the compact list wants, in pixels.
+    fn compact_px(m: &MainWin) -> i32 {
+        (m.drv.app.compact_height().clamp(COMPACT_MIN_H, COMPACT_MAX_H) * m.scale).round() as i32
+    }
+
+    /// Follow the Window setting: swap size and position when it changes, and keep the compact
+    /// window exactly as tall as its list (up to a maximum, then the list scrolls).
+    fn sync_window_mode(&mut self) {
+        let Some(m) = &self.main else { return };
+        if m.minimized || m.sizing {
+            return;
+        }
+        if m.drv.app.compact() != m.compact {
+            self.switch_mode();
+        } else if m.compact {
+            let (hwnd, want_h, want_w) = (m.hwnd, Self::compact_px(m), (COMPACT_W * m.scale).round() as i32);
+            unsafe {
+                let mut r = RECT::default();
+                if GetWindowRect(hwnd, &mut r).is_err() || IsZoomed(hwnd).as_bool() {
+                    return;
+                }
+                if r.right - r.left == want_w && r.bottom - r.top == want_h {
+                    return;
+                }
+                let (wa, _) = work_area(&r);
+                let (x, y, w, h) = fit_in(&wa, r.left, r.top, want_w, want_h);
+                let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    fn switch_mode(&mut self) {
+        self.save_geom();
+        let saved = {
+            let st = self.ctl.st.lock();
+            (st.cfg.window.full, st.cfg.window.compact)
+        };
+        let Some(m) = &mut self.main else { return };
+        let compact = !m.compact;
+        unsafe {
+            if IsZoomed(m.hwnd).as_bool() {
+                let _ = ShowWindow(m.hwnd, SW_RESTORE);
+            }
+            let mut cur = RECT::default();
+            let _ = GetWindowRect(m.hwnd, &mut cur);
+            let (wa, scale) = work_area(&cur);
+            let g = if compact { saved.1 } else { saved.0 };
+            let (w, h) = if compact {
+                ((COMPACT_W * scale).round() as i32, (Self::compact_px(m) as f32 * scale / m.scale).round() as i32)
+            } else {
+                let (w, h) = g.map_or((MAIN_W, MAIN_H), |g| (g.w, g.h));
+                ((w * scale).round() as i32, (h * scale).round() as i32)
+            };
+            let (x, y) = match g {
+                Some(g) => (g.x, g.y),
+                None => {
+                    // stay centred on the old window; the compact one keeps its top edge
+                    let cx = (cur.left + cur.right) / 2;
+                    let cy = if compact { cur.top + h / 2 } else { (cur.top + cur.bottom) / 2 };
+                    (cx - w / 2, cy - h / 2)
+                }
+            };
+            let (x, y, w, h) = fit_in(&wa, x, y, w, h);
+            m.compact = compact;
+            COMPACT.with(|c| c.set(compact));
+            let _ = SetWindowPos(m.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        m.dirty = true;
     }
 
     fn resize_main(&mut self) {
@@ -583,6 +731,9 @@ impl Shell {
                 if (wp.0 & 0xFFF0) as u32 == SC_KEYMENU && lp.0 == 0 {
                     return Some(LRESULT(0));
                 }
+                if (wp.0 & 0xFFF0) as u32 == SC_MAXIMIZE && m.compact {
+                    return Some(LRESULT(0));
+                }
                 return None;
             }
             WM_SIZE => {
@@ -614,11 +765,16 @@ impl Shell {
             }
             WM_ENTERSIZEMOVE => unsafe {
                 // the modal move/size loop starves our loop: keep animating from a timer
+                m.sizing = true;
                 SetTimer(Some(hwnd), TIMER_SIZEMOVE, 15, None);
             },
-            WM_EXITSIZEMOVE => unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_SIZEMOVE);
-            },
+            WM_EXITSIZEMOVE => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_SIZEMOVE);
+                }
+                m.sizing = false;
+                self.save_geom();
+            }
             WM_TIMER => {
                 self.drain();
                 self.render_all();
@@ -775,6 +931,7 @@ impl Shell {
             let due = m.drv.next_wake().is_some_and(|w| w <= t);
             if !m.minimized && (m.dirty || m.busy || due) {
                 self.render_main();
+                self.sync_window_mode();
             }
             if let Some(m) = &self.main {
                 anim |= m.busy && !m.minimized;
@@ -856,7 +1013,8 @@ fn sync_answer(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> 
             }
             let (x, y) = (p.x as f32 / scale, p.y as f32 / scale);
             let (w, h) = (rc.right as f32 / scale, rc.bottom as f32 / scale);
-            if !unsafe { IsZoomed(hwnd) }.as_bool() {
+            let compact = COMPACT.with(|c| c.get());
+            if !compact && !unsafe { IsZoomed(hwnd) }.as_bool() {
                 let (l, r, t, b) = (x < RESIZE, x >= w - RESIZE, y < RESIZE, y >= h - RESIZE);
                 let ht = match (l, r, t, b) {
                     (true, _, true, _) => HTTOPLEFT,
@@ -874,7 +1032,7 @@ fn sync_answer(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> 
                 }
             }
             let _ = wdip;
-            if cap && y < TITLEBAR && x < w - WINBTNS {
+            if cap && y < TITLEBAR && x < w - if compact { WINBTNS_COMPACT } else { WINBTNS } {
                 return Some(LRESULT(HTCAPTION as isize));
             }
             Some(LRESULT(HTCLIENT as isize))
@@ -882,13 +1040,21 @@ fn sync_answer(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> 
         WM_GETMINMAXINFO => {
             let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
             let mm = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
-            mm.ptMinTrackSize = POINT { x: (MIN_W * dpi) as i32, y: (MIN_H * dpi) as i32 };
+            if COMPACT.with(|c| c.get()) {
+                let w = (COMPACT_W * dpi).round() as i32;
+                mm.ptMinTrackSize = POINT { x: w, y: (COMPACT_MIN_H * dpi) as i32 };
+                mm.ptMaxTrackSize.x = w;
+            } else {
+                mm.ptMinTrackSize = POINT { x: (MIN_W * dpi) as i32, y: (MIN_H * dpi) as i32 };
+            }
             Some(LRESULT(0))
         }
         WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
             set_cursor(CURSOR.with(|c| c.get()));
             Some(LRESULT(1))
         }
+        // no maximising by double-clicking the compact window's titlebar
+        WM_NCLBUTTONDBLCLK if COMPACT.with(|c| c.get()) => Some(LRESULT(0)),
         WM_ERASEBKGND => Some(LRESULT(1)),
         _ => None,
     }

@@ -1176,6 +1176,7 @@ const SETTINGS = [
   ]],
   ['Appearance', [
     { k: 'theme', icon: 'palette', t: 'Theme', d: 'Accent colour follows Windows.', seg: [['system', 'System'], ['dark', 'Dark'], ['light', 'Light']] },
+    { k: 'window_mode', icon: 'window', t: 'Window', d: 'Compact is a narrow list for switching devices quickly.', seg: [['full', 'Full'], ['compact', 'Compact']] },
   ]],
 ];
 
