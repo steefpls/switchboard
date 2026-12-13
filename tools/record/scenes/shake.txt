@@ -1,0 +1,16 @@
+// Hotkey editor: save without keys shakes the hint
+page hotkeys
+start
+move 900 600
+wait 1.5
+click 850 128
+wait 0.8
+click 676 579
+wait 0.05
+shot sh_050
+wait 0.1
+shot sh_150
+wait 0.15
+shot sh_300
+wait 0.3
+shot sh_600

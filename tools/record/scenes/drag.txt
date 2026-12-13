@@ -22,3 +22,7 @@ wait 0.1
 shot drop_100
 wait 0.4
 shot drop_500
+wait 0.2
+shot drop_700
+wait 0.5
+shot drop_1200

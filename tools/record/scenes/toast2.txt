@@ -1,0 +1,21 @@
+// Toast lifetime: in, progress bar shrink, out
+page hotkeys
+start
+move 900 600
+wait 1.5
+click 882 195
+move 900 600
+wait 0.5
+shot t_500
+wait 0.6
+shot t_1100
+wait 1
+shot t_2100
+wait 0.75
+shot t_2850
+wait 0.1
+shot t_2950
+wait 0.15
+shot t_3100
+wait 0.3
+shot t_3400

@@ -18,7 +18,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,7 +85,7 @@ async def run_web(script, out: Path):
     lines = [l for l in lines if l]
     size, page_hash, theme, accent = (940, 640), "", "dark", None
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True, ignore_default_args=["--hide-scrollbars"], args=["--force-color-profile=srgb", "--font-render-hinting=none",
+        browser = await p.chromium.launch(headless=True, ignore_default_args=["--hide-scrollbars"], args=["--force-color-profile=srgb", "--font-render-hinting=none", "--enable-smooth-scrolling",
                                                               "--disable-lcd-text"])
         ctx = await browser.new_context(viewport={"width": size[0], "height": size[1]}, device_scale_factor=1,
                                         color_scheme="dark", reduced_motion="no-preference")
@@ -147,9 +147,12 @@ async def run_web(script, out: Path):
             elif cmd == "shot":
                 await w.sync()
                 await page.screenshot(path=str(out / f"{a[1]}.png"), animations="allow", omit_background=osd_mode)
+            elif cmd == "probe":
+                await w.sync()
+                print(w.v, await page.evaluate("() => " + " ".join(a[1:])))
             elif cmd == "anims":
                 await w.sync()
-                print(await page.evaluate("() => document.getAnimations().filter(a => a.animationName && /fade|modal/.test(a.animationName)).map(a => [a.animationName, a.__v, a.currentTime, a.effect.getComputedTiming().progress, getComputedStyle(a.effect.target).opacity])"))
+                print(await page.evaluate("() => document.getAnimations().filter(a => a.effect && a.effect.target && a.effect.target.closest && a.effect.target.closest('.row')).map(a => [a.animationName || a.transitionProperty, a.effect.target.className.baseVal ?? a.effect.target.className, a.__v, a.currentTime, a.playState, getComputedStyle(a.effect.target).opacity])"))
             elif cmd == "notice":
                 await page.add_init_script("window.__notice = %r;" % " ".join(a[1:]))
             elif cmd == "osd":
@@ -197,9 +200,14 @@ def diff(web: Path, nat: Path, out: Path):
         sheet.paste(b, (w, 0))
         sheet.paste(heat, (w * 2, 0))
         sheet.save(out / wf.name)
-        rows.append((wf.stem, bad / len(px) * 100, mean))
-    for n, pct, mean in rows:
-        print(f"  {n:24} {pct:6.2f}% px off   mean {mean:5.2f}")
+        # "shape": the same count after a slight blur of both. Glyph rasterisation (DirectWrite
+        # vs Skia anti-aliasing) washes out; anything misplaced, mistimed or miscoloured stays.
+        sa, sb = a.filter(ImageFilter.GaussianBlur(1.2)), b.filter(ImageFilter.GaussianBlur(1.2))
+        sd = list(ImageChops.difference(sa, sb).getdata())
+        shape = sum(1 for p in sd if max(p) > 12) / len(sd) * 100
+        rows.append((wf.stem, bad / len(px) * 100, mean, shape))
+    for n, pct, mean, shape in rows:
+        print(f"  {n:24} {pct:6.2f}% px off   mean {mean:5.2f}   shape {shape:5.2f}%")
 
 
 def main():
@@ -207,6 +215,12 @@ def main():
     name = scene.stem
     base = ROOT / "target" / "cmp" / name
     script = scene.read_text(encoding="utf-8")
+    if "--noise" in sys.argv:
+        # the reference against itself: how far two runs of the same scene drift apart
+        asyncio.run(run_web(script, base / "web"))
+        asyncio.run(run_web(script, base / "web2"))
+        diff(base / "web", base / "web2", base / "noise")
+        return
     subprocess.run([str(EXE), "--dev-record", str(scene), str(base / "native")], check=True)
     asyncio.run(run_web(script, base / "web"))
     diff(base / "web", base / "native", base / "diff")

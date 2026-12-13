@@ -15,7 +15,8 @@ wait 1.2
 click 801 195
 wait 0.08
 shot hksw_080
-wait 0.5
+wait 0.6
+shot hksw_680
 click 882 195
 wait 0.06
 shot del_060

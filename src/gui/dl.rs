@@ -98,8 +98,10 @@ impl Affine {
             f: (self.b * self.e - self.a * self.f) * i,
         }
     }
+    /// No scale or rotation (to within float noise: a spring that has come to rest).
     pub fn is_translate(&self) -> bool {
-        self.a == 1.0 && self.b == 0.0 && self.c == 0.0 && self.d == 1.0
+        const E: f32 = 1e-4;
+        (self.a - 1.0).abs() < E && self.b.abs() < E && self.c.abs() < E && (self.d - 1.0).abs() < E
     }
     pub fn bounds(&self, r: &Rect) -> Rect {
         let pts = [self.apply(r.x, r.y), self.apply(r.r(), r.y), self.apply(r.x, r.b()), self.apply(r.r(), r.b())];
@@ -162,6 +164,23 @@ pub struct RRect {
 }
 
 impl RRect {
+    /// Inside the rounded shape (Chromium hit-tests border-radius: a corner's cut-out misses).
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        let r = &self.rect;
+        if !r.contains(x, y) {
+            return false;
+        }
+        let corners = [
+            (r.x + self.r[0], r.y + self.r[0], self.r[0], x < r.x + self.r[0] && y < r.y + self.r[0]),
+            (r.r() - self.r[1], r.y + self.r[1], self.r[1], x > r.r() - self.r[1] && y < r.y + self.r[1]),
+            (r.r() - self.r[2], r.b() - self.r[2], self.r[2], x > r.r() - self.r[2] && y > r.b() - self.r[2]),
+            (r.x + self.r[3], r.b() - self.r[3], self.r[3], x < r.x + self.r[3] && y > r.b() - self.r[3]),
+        ];
+        corners
+            .iter()
+            .all(|&(cx, cy, rad, inside)| !inside || rad <= 0.0 || (x - cx).powi(2) + (y - cy).powi(2) <= rad * rad)
+    }
+
     pub fn new(rect: Rect, r: f32) -> RRect {
         RRect { rect, r: [r; 4] }
     }
@@ -267,10 +286,31 @@ pub struct Group {
     pub clip: Option<RRect>,
     pub blur: f32,
     pub items: Vec<Cmd>,
+    /// a composited layer (backdrop-filter): its origin lands on whole device pixels and its
+    /// contents snap relative to it, as Chromium rasterises such a layer
+    pub layer: bool,
+    /// its transform is animating: also a composited layer, rasterised once and drawn
+    /// through the transform (bilinear), never pixel-snapped as a whole
+    pub moving: bool,
+}
+
+impl Group {
+    /// The group's settings without its items.
+    pub fn clone_shallow(&self) -> Group {
+        Group {
+            tf: self.tf,
+            opacity: self.opacity,
+            clip: self.clip,
+            blur: self.blur,
+            items: Vec::new(),
+            layer: self.layer,
+            moving: self.moving,
+        }
+    }
 }
 
 impl Default for Group {
     fn default() -> Self {
-        Group { tf: Affine::ID, opacity: 1.0, clip: None, blur: 0.0, items: Vec::new() }
+        Group { tf: Affine::ID, opacity: 1.0, clip: None, blur: 0.0, items: Vec::new(), layer: false, moving: false }
     }
 }

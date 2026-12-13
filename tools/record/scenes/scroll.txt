@@ -1,0 +1,18 @@
+// Wheel scroll on Settings, then scrollbar hover. Headless Chromium jumps wheel scrolls in one
+// frame (no compositor scroll animation, even with --enable-smooth-scrolling), so only settled
+// frames are compared; the in-flight curve is Chromium's own (ui.rs scroll_to, from cc/animation).
+page settings
+start
+move 600 400
+wait 1.5
+wheel 600 400 3
+wait 0.3
+shot w_300
+wait 0.5
+shot w_800
+move 934 300
+wait 0.2
+shot bar_200
+wheel 600 400 -1
+wait 0.4
+shot up_400

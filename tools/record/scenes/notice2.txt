@@ -1,0 +1,20 @@
+// Notice banner: tooltip on dismiss, lift away, content slides up
+notice Windows audio service restarted — devices were reconnected.
+page playback
+start
+move 900 600
+wait 1.5
+move 884 84
+wait 0.7
+shot tip_700
+click 884 84
+wait 0.06
+shot lift_060
+wait 0.12
+shot lift_180
+wait 0.05
+shot lift_230
+wait 0.15
+shot lift_380
+wait 0.5
+shot lift_880

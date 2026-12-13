@@ -413,7 +413,6 @@ impl App {
             .child(El::icon("info", 18.0, th.accent_strong))
             .child(El::text(text, wrapped(body(13.5)), th.text).fill())
             .child(x);
-        let natural = 52.0;
         let mut e = El::new()
             .key(hid("notice"))
             .margin(14.0 * k_size, 30.0, 0.0, 30.0)
@@ -424,9 +423,14 @@ impl App {
             .op(op)
             .xf(Xf { ty, ..Xf::default() })
             .col()
-            .child(inner);
-        if leaving.is_some() {
-            e = e.h(natural * k_size).clip();
+            .child(inner.shrink(0.0));
+        // `lift` animates height auto → 0, which CSS cannot interpolate: it flips at the
+        // halfway point of the eased progress (margin and padding do shrink smoothly). The
+        // box is not clipped, so its contents stay visible, fading, until it is removed.
+        // With border-box sizing, height 0 cannot go below the padding (10 + 10, shrinking).
+        // The flex row is centred in it, so the overflowing contents spill up and down evenly.
+        if leaving.is_some() && k_size <= 0.5 {
+            e = e.h(20.0 * k_size).justify(tf::JustifyContent::CENTER);
         }
         e
     }
@@ -875,7 +879,7 @@ impl App {
                 row = row.child(btn(
                     ui,
                     hid(("enable", &d.id)),
-                    Btn::Normal,
+                    Btn::Quiet,
                     true,
                     Some("power"),
                     "Enable",
@@ -1198,6 +1202,8 @@ impl App {
             .pad1(5.0)
             .op(op)
             .xf(Xf { ty, sx: sc, sy: sc, ox, oy, ..Xf::default() })
+            .radius(10.0)
+            .layer()
             .nohit_if(!live)
             .hover()
             .on_down(Msg::Nop)
@@ -1243,6 +1249,8 @@ impl App {
                     .shrink(0.0)
                     .op(op)
                     .xf(Xf { ty, sx: sc, sy: sc, ..Xf::default() })
+                    .radius(10.0)
+                    .layer()
                     .on_click(Msg::ToastClick(t.id))
                     .paint(move |p, r| {
                         let rr = RRect::new(r, 10.0);

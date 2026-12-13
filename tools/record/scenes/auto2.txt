@@ -1,0 +1,33 @@
+// Auto-switch: row hover, priority switch, add-device menu, remove a device
+page auto
+start
+move 900 600
+wait 1.5
+move 400 337
+wait 0.25
+shot prow_250
+click 873 201
+wait 0.1
+shot sw_100
+wait 0.3
+shot sw_400
+click 313 502
+wait 0.1
+shot add_100
+wait 0.3
+shot add_400
+key escape
+wait 0.4
+click 529 337
+wait 0.1
+shot rm_100
+wait 0.25
+shot rm_350
+wait 0.3
+shot rm_650
+wait 0.15
+shot rm_800
+wait 0.15
+shot rm_950
+wait 0.4
+shot rm_1350

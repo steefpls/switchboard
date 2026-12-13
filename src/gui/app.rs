@@ -240,6 +240,8 @@ pub struct Editor {
     pub t0: f64,
     pub closing: Option<f64>,
     pub focus_at: Option<f64>,
+    /// when listening began: the `listen` pulse's clock
+    pub listen_t0: f64,
 }
 
 pub struct NoticeSt {
@@ -609,6 +611,7 @@ impl App {
             t0: now,
             closing: None,
             focus_at: None,
+            listen_t0: now,
         };
         self.validate(&mut ed);
         if is_new {
@@ -859,6 +862,7 @@ impl App {
             return;
         }
         ed.listening = true;
+        ed.listen_t0 = ui.now;
         ed.live = Some(0);
         ed.keys_gen += 1;
         ed.focus_at = None;
@@ -918,6 +922,13 @@ impl App {
         }
         if !down {
             return false;
+        }
+        // :focus-visible: a keypress (not a modifier, not a Ctrl/Alt/Win shortcut) shows the
+        // ring on whatever has focus, even if a click focused it
+        let is_mod = matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
+        if !is_mod && mods_now & (1 | 2 | 8) == 0 && ui.focus.is_some() {
+            ui.focus_visible = true;
+            ui.mark_busy();
         }
         // reorder with the arrow keys on a focused grip
         if let Some(f) = ui.focus {

@@ -232,7 +232,8 @@ impl App {
                 Shs::NONE
             };
             let outer = ui.sh(id, "out", outer_t, tr(0.2), EASE);
-            let tx = ui.f(id, "tx", if hvx && !any_drag { 2.0 } else { 0.0 }, tr(0.35), SPRING);
+            // :hover's translateX(2px) stays on the dragged row until the first move sets its transform
+            let tx = ui.f(id, "tx", if hvx && (!any_drag || dragging) { 2.0 } else { 0.0 }, tr(0.35), SPRING);
             let mut op = ui.f(id, "op", if h.enabled { 1.0 } else { 0.55 }, tr(0.3), EASE);
             let (rop, rty, rsc) = self.fresh_rise(ui, id, i as f32 * 0.04);
             op *= rop;
@@ -681,13 +682,19 @@ impl App {
             .w(mw)
             .maxh(ui.h - 48.0)
             .pad(22.0, 22.0, 18.0, 22.0)
+            // overflow: auto, so a tall editor (an error hint, a short window) scrolls and
+            // reserves its scrollbar like the page does
+            .scroll()
+            .layer()
             .op(mop)
             .xf(Xf { ty: mty, sx: msc, sy: msc, ..Xf::default() })
+            .radius(16.0)
+            // on the look, so the scroll clip (the rounded box) never cuts it
+            .outer(shl)
             .hover()
             .on_down(Msg::Nop)
             .paint(move |p, r| {
                 let rr = RRect::new(r, 16.0);
-                p.outer(rr, &shl);
                 p.raw(Cmd::Backdrop { rr, blur: 40.0, saturate: 1.4 });
                 p.fill(rr, pop);
                 p.inner(rr, &ring(b2, 1.0));
@@ -717,8 +724,8 @@ impl App {
         let conflict = live && self.editor_conflict();
         let s = self.s.clone().unwrap();
         let ed = if live { self.editor.as_ref().unwrap() } else { self.old_editor.as_ref().unwrap() };
-        let (is_new, listening, mods, vk, live_mods, gen) =
-            (ed.is_new, ed.listening, ed.mods, ed.vk, ed.live, ed.keys_gen);
+        let (is_new, listening, mods, vk, live_mods, gen, listen_t0) =
+            (ed.is_new, ed.listening, ed.mods, ed.vk, ed.live, ed.keys_gen, ed.listen_t0);
         let (ty, flow, roles) = (ed.ty, ed.flow, ed.roles);
         let device = ed.device.clone();
         let (hint, hint_kind) = (ed.hint.clone(), ed.hint_kind);
@@ -743,28 +750,23 @@ impl App {
             ""
         };
         let rbg = ui.c(rid, "bg", if rhv { th.surface2 } else { th.surface }, 0.25, EASE);
+        // While listening, the `listen` animation owns box-shadow (inset ring and glow), and an
+        // animation overrides transitions: it shows at once, no .25s fade-in. When it stops, the
+        // transition runs from the animated value back to the idle ring. A zero-length tween that
+        // follows the animation every frame gives exactly that.
         let (inner_t, outer_t) = if listening {
             ui.mark_busy();
-            let p = loop_progress(ui.age(hid(("rec-listen", gen))), 1.6);
-            let _ = p;
-            (ring(th.accent, 2.0), Shs::of(&[sh(0.0, 0.0, 0.0, 4.0, th.accent_faint)]))
+            // listen 1.6s ease-in-out infinite: 50% { 0 0 0 7px transparent }
+            let p = loop_progress((ui.now - listen_t0) as f32, 1.6);
+            let a = Shs::of(&[sh(0.0, 0.0, 0.0, 4.0, th.accent_faint)]);
+            let b = Shs::of(&[sh(0.0, 0.0, 0.0, 7.0, TRANSPARENT)]);
+            (ring(th.accent, 2.0), keyframes(&[(0.0, a), (0.5, b), (1.0, a)], p, EASE_IN_OUT))
         } else {
             (ring(th.border2, 1.0), Shs::NONE)
         };
-        let rin = ui.sh(rid, "in", inner_t, 0.25, EASE);
-        let mut rout = ui.sh(rid, "out", outer_t, 0.25, EASE);
-        if listening {
-            // listen 1.6s ease-in-out infinite: 50% { 0 0 0 7px transparent }
-            let lid = hid(("listen", gen));
-            let _ = ui.enter(lid, 0.0, 0.0);
-            let p = loop_progress(ui.age(lid), 1.6);
-            let a = Shs::of(&[sh(0.0, 0.0, 0.0, 4.0, th.accent_faint)]);
-            let b = Shs::of(&[sh(0.0, 0.0, 0.0, 7.0, TRANSPARENT)]);
-            let anim = keyframes(&[(0.0, a), (0.5, b), (1.0, a)], p, EASE_IN_OUT);
-            if !ui.sh_running(rid, "out") {
-                rout = anim;
-            }
-        }
+        let d = if listening { 0.0 } else { 0.25 };
+        let rin = ui.sh(rid, "in", inner_t, d, EASE);
+        let rout = ui.sh(rid, "out", outer_t, d, EASE);
         let mut rec = El::new()
             .key(rid)
             .row()

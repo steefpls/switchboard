@@ -58,6 +58,8 @@ pub enum Btn {
     Primary,
     Ghost,
     Danger,
+    /// a plain `.btn` in a `--text-3` context: `.btn` sets no colour, so its text inherits
+    Quiet,
 }
 
 /// `.btn` (+ `.primary` / `.ghost` / `.danger`, `.small`).
@@ -76,12 +78,16 @@ pub fn btn<M: Clone + 'static>(
     let hov = ui.hov(id) && !disabled;
     let act = ui.down(id) && !disabled;
     let (bg, fg, inner, outer) = match kind {
-        Btn::Normal | Btn::Danger => {
+        Btn::Normal | Btn::Danger | Btn::Quiet => {
             let mut bg = if hov { th.surface3 } else { th.surface2 };
             if kind == Btn::Danger && hov {
                 bg = mix(th.err, 0.14, TRANSPARENT);
             }
-            let fg = if kind == Btn::Danger { th.err } else { th.text };
+            let fg = match kind {
+                Btn::Danger => th.err,
+                Btn::Quiet => th.text3,
+                _ => th.text,
+            };
             (bg, fg, ring(if hov { th.border2 } else { th.border }, 1.0), Shs::NONE)
         }
         Btn::Primary => {

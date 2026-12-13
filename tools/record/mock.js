@@ -1,6 +1,6 @@
 /* Recording harness: a stateful stand-in for the Rust backend, so the real UI can run in a
  * headless browser with believable devices, live meters and instant responses. Injected by
- * record.py before any page script runs. Not shipped in the app. */
+ * compare.py before any page script runs. Not shipped in the app. */
 (() => {
   'use strict';
   const MOD = { alt: 1, ctrl: 2, shift: 4, win: 8 };

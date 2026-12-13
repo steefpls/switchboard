@@ -172,6 +172,7 @@ pub struct El<M> {
     pub z: i32,
     pub nohit: bool,
     pub snap: bool,
+    pub layer: bool,
     /// Draw this element over another picture (the old view during a view transition).
     pub plus: Option<Box<Group>>,
 }
@@ -205,6 +206,7 @@ impl<M> El<M> {
             z: 0,
             nohit: false,
             snap: false,
+            layer: false,
             plus: None,
         }
     }
@@ -505,6 +507,11 @@ impl<M> El<M> {
         self.snap = true;
         self
     }
+    /// The element is its own composited layer in the reference (it has a backdrop-filter).
+    pub fn layer(mut self) -> Self {
+        self.layer = true;
+        self
+    }
     fn act_mut(&mut self) -> &mut Act<M> {
         self.act.get_or_insert_with(|| Box::new(Act::default()))
     }
@@ -645,7 +652,23 @@ impl Pt {
         let mut p = Pt::new();
         f(&mut p);
         if !p.items.is_empty() {
-            self.items.push(Cmd::Group(Box::new(Group { tf, opacity, clip, blur: 0.0, items: p.items })));
+            self.items.push(Cmd::Group(Box::new(Group {
+                tf,
+                opacity,
+                clip,
+                blur: 0.0,
+                items: p.items,
+                layer: false,
+                moving: false,
+            })));
+        }
+    }
+    /// A group whose transform is animating (Chromium composites it: see `Group::moving`).
+    pub fn moving_group(&mut self, tf: Affine, opacity: f32, moving: bool, f: impl FnOnce(&mut Pt)) {
+        let mut p = Pt::new();
+        f(&mut p);
+        if !p.items.is_empty() {
+            self.items.push(Cmd::Group(Box::new(Group { tf, opacity, items: p.items, moving, ..Default::default() })));
         }
     }
     pub fn raw(&mut self, c: Cmd) {
@@ -678,6 +701,8 @@ struct HitEntry<M> {
     parent: Option<usize>,
     inv: Affine,
     local: Rect,
+    /// border-radius of the box, for hit-testing its rounded shape
+    r: [f32; 4],
     clip: Rect,
     act: Option<Act<M>>,
     scroll: bool,
@@ -709,6 +734,9 @@ struct Seen {
     pos: (f32, f32),
     rect: Rect,
     flip: Option<Flip>,
+    /// the transform last frame, and the frame it last changed on
+    xf: Xf,
+    xf_frame: u64,
 }
 
 struct Ghost {
@@ -733,6 +761,9 @@ struct ScrollSt {
     from: f32,
     to: f32,
     t0: f64,
+    /// the running smooth scroll's length and curve (Chromium's wheel curve, see `scroll_to`)
+    dur: f32,
+    ease: Option<Ease>,
     max: f32,
     view_h: f32,
     content_h: f32,
@@ -771,6 +802,10 @@ pub struct Ui<M> {
     pub h: f32,
     pub th: super::theme::Theme,
     pub reduced: bool,
+    /// a hash of every box's layout (before transforms, after scrolling) last frame
+    layout_sig: u64,
+    /// the innermost element under the pointer: a change is a `pointerover`
+    over_inner: Id,
     f: HashMap<(Id, &'static str), Slot<f32>>,
     c: HashMap<(Id, &'static str), Slot<Color>>,
     s: HashMap<(Id, &'static str), Slot<Shs>>,
@@ -818,6 +853,8 @@ impl<M: Clone + 'static> Ui<M> {
             h: 0.0,
             th,
             reduced: false,
+            layout_sig: 0,
+            over_inner: 0,
             f: HashMap::new(),
             c: HashMap::new(),
             s: HashMap::new(),
@@ -925,10 +962,6 @@ impl<M: Clone + 'static> Ui<M> {
         }
         p
     }
-    pub fn sh_running(&self, id: Id, slot: &'static str) -> bool {
-        self.s.get(&(id, slot)).is_some_and(|s| s.tw.running(self.now))
-    }
-
     /// A transitioned number (CSS transition on one property).
     pub fn f(&mut self, id: Id, slot: &'static str, target: f32, dur: f32, ease: Ease) -> f32 {
         self.fd(id, slot, target, dur, 0.0, ease)
@@ -977,9 +1010,30 @@ impl<M: Clone + 'static> Ui<M> {
         let s = self.scrolls.entry(id).or_default();
         let y = y.clamp(0.0, s.max.max(0.0));
         if smooth {
+            // Chromium's mouse-wheel ScrollOffsetAnimationCurve (cc/animation): kInverseDelta
+            // duration, (14 - |d|/60) frames clamped to 6..12 at 60 Hz, eased (.42, 0, .58, 1).
+            // A retarget mid-flight keeps the current velocity: the new curve starts at that
+            // slope and lasts no longer than 2.5x the time the velocity needs for the distance.
+            let seg = |d: f32| (14.0 - d.abs() / 60.0).clamp(6.0, 12.0) / 60.0;
+            let d = y - s.y;
+            let mut dur = seg(d);
+            let mut ease = EASE_IN_OUT;
+            if let Some(e) = s.ease.filter(|_| (s.y - s.to).abs() > 0.01 && s.dur > 0.0) {
+                let p = ((now - s.t0) as f32 / s.dur).clamp(0.0, 1.0);
+                let h = 1e-3;
+                let slope = (e.at((p + h).min(1.0)) - e.at((p - h).max(0.0))) / ((p + h).min(1.0) - (p - h).max(0.0));
+                let v = slope * (s.to - s.from).abs() / s.dur;
+                if v > 0.0 && d.abs() > 0.01 && (s.to - s.from).signum() == d.signum() {
+                    dur = dur.min(d.abs() / v * 2.5);
+                    let k = (v * dur / d.abs()).clamp(-1000.0, 1000.0);
+                    ease = Ease(EASE_IN_OUT.0, EASE_IN_OUT.0 * k, EASE_IN_OUT.2, EASE_IN_OUT.3);
+                }
+            }
             s.from = s.y;
             s.to = y;
             s.t0 = now;
+            s.dur = dur;
+            s.ease = Some(ease);
         } else {
             s.y = y;
             s.from = y;
@@ -1000,7 +1054,7 @@ impl<M: Clone + 'static> Ui<M> {
                 continue;
             }
             let (lx, ly) = h.inv.apply(x, y);
-            if h.local.contains(lx, ly) {
+            if (RRect { rect: h.local, r: h.r }).contains(lx, ly) {
                 let mut chain = vec![i];
                 let mut p = h.parent;
                 while let Some(j) = p {
@@ -1047,6 +1101,12 @@ impl<M: Clone + 'static> Ui<M> {
             h.act.as_ref().and_then(|a| a.tip.as_ref()).map(|t| (h.id, t.clone(), *i))
         });
         let tid = target.as_ref().map_or(0, |t| t.0);
+        // The reference arms a tooltip on `pointerover`, which fires only when the innermost
+        // element under the pointer changes: after a click dismisses one, it stays away until
+        // the pointer crosses into another element, even if the page re-renders under it.
+        let inner = chain.first().map_or(0, |i| self.hits[*i].id);
+        let over = inner != self.over_inner;
+        self.over_inner = inner;
         if self.no_tips {
             if self.tip.shown {
                 self.hide_tip();
@@ -1054,7 +1114,7 @@ impl<M: Clone + 'static> Ui<M> {
             self.tip.for_id = 0;
             return;
         }
-        if tid != self.tip.for_id {
+        if over && tid != self.tip.for_id {
             self.tip.for_id = tid;
             self.tip.since = self.now;
             if self.tip.shown {
@@ -1298,12 +1358,12 @@ impl<M: Clone + 'static> Ui<M> {
         self.frame += 1;
         self.busy = false;
         text::sweep();
-        // Scroll animation (Chromium-like smooth wheel: ease-out, ~200 ms).
+        // Scroll animation (the curve `scroll_to` chose).
         let now = self.now;
         for s in self.scrolls.values_mut() {
             if (s.y - s.to).abs() > 0.01 {
-                let p = ((now - s.t0) as f32 / 0.2).clamp(0.0, 1.0);
-                s.y = s.from + (s.to - s.from) * OUT.at(p).min(1.0);
+                let p = if s.dur > 0.0 { ((now - s.t0) as f32 / s.dur).clamp(0.0, 1.0) } else { 1.0 };
+                s.y = s.from + (s.to - s.from) * s.ease.unwrap_or(EASE_IN_OUT).at(p);
                 if p >= 1.0 {
                     s.y = s.to;
                 }
@@ -1313,6 +1373,9 @@ impl<M: Clone + 'static> Ui<M> {
 
         // ---- layout
         let mut tree: tf::TaffyTree<usize> = tf::TaffyTree::new();
+        // Chromium lays out in 1/64 px LayoutUnits and snaps only when it paints (gfx `snap`);
+        // taffy's whole-pixel layout rounding would move boxes by up to half a pixel
+        tree.disable_rounding();
         let mut flat: Vec<*const El<M>> = Vec::new();
         let mut scroll_nodes: Vec<(tf::NodeId, Id)> = Vec::new();
         let root_node = build_tree(&mut tree, &root, &mut flat, &mut scroll_nodes, &self.scrolls);
@@ -1351,8 +1414,14 @@ impl<M: Clone + 'static> Ui<M> {
         // ---- paint
         let mut hits = Vec::new();
         let mut focusables = Vec::new();
-        let mut cx =
-            PaintCx { ui: self, tree: &tree, hits: &mut hits, focusables: &mut focusables, painted: HashSet::new() };
+        let mut cx = PaintCx {
+            ui: self,
+            tree: &tree,
+            hits: &mut hits,
+            focusables: &mut focusables,
+            painted: HashSet::new(),
+            sig: 0,
+        };
         let mut pt = Pt::new();
         cx.paint(
             &root,
@@ -1366,6 +1435,7 @@ impl<M: Clone + 'static> Ui<M> {
             0,
         );
         let painted = std::mem::take(&mut cx.painted);
+        let sig = cx.sig;
         drop(cx);
         self.hits = hits;
         self.focusables = focusables;
@@ -1411,7 +1481,13 @@ impl<M: Clone + 'static> Ui<M> {
 
         // ---- overlays (menus, modals, toasts) drawn by the app, then the tooltip
         overlay(self, &mut pt);
-        self.refresh_hover();
+        // Chromium recomputes :hover under a still pointer only after layout or scrolling
+        // changes, never for a transform animation: a menu that opens scaled down under the
+        // pointer leaves the card beneath it hovered until the pointer moves.
+        if sig != self.layout_sig {
+            self.layout_sig = sig;
+            self.refresh_hover();
+        }
         self.paint_tip(&mut pt);
 
         Frame { root: Group { items: pt.items, ..Default::default() }, busy: self.busy }
@@ -1557,6 +1633,7 @@ struct PaintCx<'a, M> {
     hits: &'a mut Vec<HitEntry<M>>,
     focusables: &'a mut Vec<Id>,
     painted: HashSet<Id>,
+    sig: u64,
 }
 
 impl<M: Clone + 'static> PaintCx<'_, M> {
@@ -1587,6 +1664,8 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
 
         // FLIP and bookkeeping
         let mut xf = e.xf;
+        // a transform that is animating: Chromium composites such a box as its own layer
+        let mut moving = false;
         if e.id != 0 {
             let armed = self.ui.flip_armed && !self.ui.reduced;
             let entry = self.ui.seen.entry(e.id).or_insert(Seen {
@@ -1595,6 +1674,8 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
                 pos: abs,
                 rect: Rect::new(abs.0 + scroll_off.0, abs.1 + scroll_off.1, w, h),
                 flip: None,
+                xf: Xf::default(),
+                xf_frame: 0,
             });
             if let Some((dur, ease)) = e.flip {
                 let (ox, oy) = entry.flip.as_ref().and_then(|f| f.offset(now)).unwrap_or((0.0, 0.0));
@@ -1612,9 +1693,19 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
                     entry.flip = None;
                 }
             }
+            if entry.xf != xf {
+                entry.xf = xf;
+                entry.xf_frame = frame;
+            }
+            moving = entry.xf_frame + 1 >= frame && frame > 0;
             entry.frame = frame;
             entry.pos = abs;
             entry.rect = Rect::new(abs.0 - scroll_off.0, abs.1 - scroll_off.1, w, h);
+            let mut hsh = self.sig ^ e.id;
+            for v in [abs.0 - scroll_off.0, abs.1 - scroll_off.1, w, h] {
+                hsh = (hsh ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+            }
+            self.sig = hsh;
             self.painted.insert(e.id);
         }
 
@@ -1691,6 +1782,7 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
                 parent: hit_parent,
                 inv: my_tf.invert(),
                 local: r0,
+                r: e.look.r,
                 clip: my_clip,
                 act: e.act.as_ref().map(|a| (**a).clone()),
                 scroll: e.scroll,
@@ -1793,10 +1885,26 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
 
         let clip_rr = if e.clip { Some(RRect { rect: r0, r: e.look.r }) } else { None };
         let g = if pre.items.is_empty() {
-            Group { tf: local_tf, opacity: e.opacity, clip: clip_rr, blur: e.blur, items: pt.items }
+            Group {
+                tf: local_tf,
+                opacity: e.opacity,
+                clip: clip_rr,
+                blur: e.blur,
+                items: pt.items,
+                layer: e.layer,
+                moving,
+            }
         } else {
             pre.items.push(Cmd::Group(Box::new(Group { clip: clip_rr, items: pt.items, ..Default::default() })));
-            Group { tf: local_tf, opacity: e.opacity, clip: None, blur: e.blur, items: pre.items }
+            Group {
+                tf: local_tf,
+                opacity: e.opacity,
+                clip: None,
+                blur: e.blur,
+                items: pre.items,
+                layer: e.layer,
+                moving,
+            }
         };
         if e.id != 0 && (e.snap || e.leave.is_some()) {
             // remember for ghosts / snapshots: in the parent's space

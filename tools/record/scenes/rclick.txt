@@ -1,0 +1,12 @@
+// Right-click a card: context menu at the pointer
+page playback
+start
+move 900 600
+wait 1.5
+rclick 330 230
+wait 0.05
+shot ctx_050
+wait 0.12
+shot ctx_170
+wait 0.3
+shot ctx_470

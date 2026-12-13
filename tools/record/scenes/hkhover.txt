@@ -1,0 +1,23 @@
+// Hotkey row hover nudge, tool buttons, switch hover, kbd warn tooltip-free row
+page hotkeys
+start
+move 900 600
+wait 1.5
+move 500 258
+wait 0.06
+shot row_060
+wait 0.15
+shot row_210
+wait 0.5
+shot row_710
+move 801 258
+wait 0.1
+shot sw_100
+move 850 258
+wait 0.1
+shot edit_100
+move 500 600
+wait 0.1
+shot out_100
+wait 0.4
+shot out_500

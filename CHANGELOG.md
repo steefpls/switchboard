@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.1 — 2026-12-13
+
+Closer to 1.0, down to the pixel.
+
+- Text weights now match 1.0: medium text uses Segoe UI Variable's Semibold, as Chromium does, and text contrast
+  and gamma follow Chromium's
+- Layout keeps fractional positions and snaps only when drawing, so nothing sits half a pixel off any more
+- Popups (dialog, menus, toasts) and anything moving are drawn as their own layers, as Chromium composites them
+- Inset rings keep their exact width at every position; hit-testing follows rounded corners
+- Wheel scrolling uses Chromium's curve; the hotkey dialog scrolls when it doesn't fit
+- Dismissing the notice collapses it the way 1.0 did; the key-combination field pulses as soon as it listens
+- Hover, focus rings and tooltips appear and disappear on the same events as in 1.0
+- The Enable button on a disabled device is dimmed like the rest of the card
+- README GIFs and screenshots are now recorded from the native app
+
 ## 1.1.0 — 2026-12-13
 
 The interface is now drawn natively. Same look, same animations, a fraction of the memory.

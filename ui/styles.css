@@ -170,7 +170,9 @@ h1 { font: 600 26px/1.15 var(--font-d); letter-spacing: -.3px; margin: 0; }
 h2 { font: 600 18px var(--font-d); margin: 0; }
 .lead { margin: 6px 0 0; color: var(--text-2); max-width: 560px; }
 .head-actions { display: flex; gap: 8px; align-items: center; }
-.rise { animation: rise .5s var(--out) both; animation-delay: calc(var(--i, 0) * 40ms); }
+/* backwards, not both: a finished fill-forwards animation keeps owning opacity and transform,
+   which would stop .row's own transitions (the .off fade, the hover nudge) from running */
+.rise { animation: rise .5s var(--out) backwards; animation-delay: calc(var(--i, 0) * 40ms); }
 @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.985); } }
 
 /* ============================================================ buttons & controls */
@@ -495,6 +497,7 @@ kbd {
   animation: key-in .35s var(--spring) both; animation-delay: calc(var(--i, 0) * 40ms);
 }
 @keyframes key-in { from { opacity: 0; transform: translateY(6px) scale(.7); } }
+.row.known kbd, .row.known .kwarn { animation: none; }
 .keys { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .keys .plus { color: var(--text-3); font-size: 11px; }
 .mods-row { display: flex; gap: 6px; margin-top: 8px; }

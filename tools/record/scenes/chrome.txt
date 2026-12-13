@@ -1,0 +1,30 @@
+// Titlebar and sidebar hovers: brand, window buttons, nav item, sound panel, chip
+page playback
+start
+move 900 600
+wait 1.5
+move 60 22
+wait 0.1
+shot brand_100
+wait 0.5
+shot brand_600
+move 871 22
+wait 0.1
+shot min_100
+move 917 22
+wait 0.1
+shot close_100
+move 100 109
+wait 0.1
+shot nav_100
+wait 0.3
+shot nav_400
+down 100 109
+wait 0.08
+shot navdown_080
+move 100 609
+wait 0.15
+shot sound_150
+move 750 110
+wait 0.15
+shot chip_150

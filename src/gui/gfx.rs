@@ -46,12 +46,15 @@ pub struct Gfx {
     /// One copy of the scene per backdrop in a frame: D2D may run a backdrop's blur only
     /// when its layer pops, after a later backdrop has taken its copy.
     scratch: RefCell<Vec<(ID2D1Bitmap1, u32, u32)>>,
+    /// render targets for composited layers, reused frame to frame (sizes rounded up to 64 px)
+    layers: RefCell<Vec<(ID2D1Bitmap1, u32, u32)>>,
 }
 
 impl Drop for Gfx {
     /// D3D11 frees released resources lazily; flush so closing the window gives the memory back.
     fn drop(&mut self) {
         self.scratch.borrow_mut().clear();
+        self.layers.borrow_mut().clear();
         self.icons.borrow_mut().clear();
         unsafe {
             self.dc.SetTarget(None);
@@ -128,6 +131,23 @@ impl Gfx {
             let dc = dev.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             dc.SetUnitMode(D2D1_UNIT_MODE_DIPS);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            // Chromium's grayscale text is closest to gamma 2.2 (measured against the reference
+            // pages: DirectWrite's default 1.8 draws stems visibly lighter)
+            {
+                use windows::Win32::Graphics::DirectWrite::*;
+                let dw: IDWriteFactory3 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+                if let Ok(rp) = dw.CreateCustomRenderingParams(
+                    2.2,
+                    0.5,
+                    0.25,
+                    0.0,
+                    DWRITE_PIXEL_GEOMETRY_FLAT,
+                    DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+                    DWRITE_GRID_FIT_MODE_DEFAULT,
+                ) {
+                    dc.SetTextRenderingParams(&rp);
+                }
+            }
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let brush = dc.CreateSolidColorBrush(&cf(super::color::BLACK), None)?;
             let stroke = |cap: D2D1_CAP_STYLE, join: D2D1_LINE_JOIN| {
@@ -156,6 +176,7 @@ impl Gfx {
                 icons: RefCell::new(HashMap::new()),
                 dashes: RefCell::new(HashMap::new()),
                 scratch: RefCell::new(Vec::new()),
+                layers: RefCell::new(Vec::new()),
             })
         }
     }
@@ -270,7 +291,7 @@ impl Gfx {
             self.dc.BeginDraw();
             self.dc.Clear(Some(&cf(clear)));
             self.dc.SetTransform(&m(&Affine::ID));
-            let mut cx = DrawCx { scene, dpi, nback: 0 };
+            let mut cx = DrawCx { scene, dpi, nback: 0, nlayer: 0 };
             self.group(&mut cx, root, &Affine::ID);
             self.dc.EndDraw(None, None)?;
             self.dc.SetTarget(None);
@@ -465,8 +486,22 @@ impl Gfx {
         if g.opacity <= 0.001 || g.items.is_empty() {
             return;
         }
+        let rounded;
+        let parent = if g.layer && !g.moving && g.tf.then(parent).is_translate() {
+            let t = g.tf.then(parent);
+            let k = cx.dpi / 96.0;
+            let (dx, dy) = ((t.e * k).round() / k - t.e, (t.f * k).round() / k - t.f);
+            rounded = parent.then(&Affine::translate(dx, dy));
+            &rounded
+        } else {
+            parent
+        };
         let tf = g.tf.then(parent);
         unsafe { self.dc.SetTransform(&m(&tf)) };
+        if (g.moving || (g.layer && !tf.is_translate())) && g.blur <= 0.05 && !has_under(g) {
+            self.rastered(cx, g, parent);
+            return;
+        }
         if g.blur > 0.05 {
             self.blurred(cx, g, &tf);
             return;
@@ -550,6 +585,89 @@ impl Gfx {
             if let Ok(out) = fx.GetOutput() {
                 self.dc.SetTransform(&m(&Affine::ID));
                 self.dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            }
+            self.dc.SetTransform(&m(parent));
+        }
+    }
+
+    /// A composited layer under a scale: Chromium rasterises the layer's contents at scale 1 in
+    /// layer space and the compositor draws that bitmap through the transform, filtered
+    /// bilinearly, so text and edges come out resampled rather than re-drawn at the new size.
+    /// Its backdrop-filter is applied at composite time, so backdrops are drawn live first.
+    fn rastered(&self, cx: &mut DrawCx, g: &Group, parent: &Affine) {
+        let tf = g.tf.then(parent);
+        let backs = only_backdrops(g);
+        if !backs.items.is_empty() {
+            self.group(cx, &Group { layer: false, moving: false, ..backs }, parent);
+        }
+        unsafe {
+            // animating descendants are layers of their own: composited once, with their full
+            // transform, above this layer's picture (not resampled twice inside it)
+            let mut lifted = Vec::new();
+            let stripped = lift_moving(&strip_backdrops(g), Affine::ID, 1.0, &[], &mut lifted);
+            let content = Group { tf: Affine::ID, opacity: 1.0, layer: false, moving: false, ..stripped };
+            let Ok(list) = self.dc.CreateCommandList() else { return };
+            let prev = self.dc.GetTarget().ok();
+            self.dc.SetTarget(&list);
+            self.dc.SetTransform(&m(&Affine::ID));
+            self.group(cx, &content, &Affine::ID);
+            let _ = list.Close();
+            let Ok(b) = self.dc.GetImageLocalBounds(&list) else {
+                self.dc.SetTarget(prev.as_ref());
+                return;
+            };
+            let k = cx.dpi / 96.0;
+            let (ox, oy) = ((b.left * k).floor() / k, (b.top * k).floor() / k);
+            let (pw, ph) = (((b.right - ox) * k).ceil() as u32, ((b.bottom - oy) * k).ceil() as u32);
+            if pw == 0 || ph == 0 || pw > 8192 || ph > 8192 {
+                self.dc.SetTarget(prev.as_ref());
+                return;
+            }
+            let bmp = {
+                let mut pool = self.layers.borrow_mut();
+                let i = cx.nlayer;
+                cx.nlayer += 1;
+                let fits = pool.get(i).is_some_and(|(_, w, h)| *w >= pw && *h >= ph);
+                if !fits {
+                    let (bw, bh) = (pw.div_ceil(64) * 64, ph.div_ceil(64) * 64);
+                    let Ok(b) = bitmap(&self.dc, bw, bh, cx.dpi, D2D1_BITMAP_OPTIONS_TARGET) else {
+                        drop(pool);
+                        self.dc.SetTarget(prev.as_ref());
+                        return;
+                    };
+                    if i < pool.len() {
+                        pool[i] = (b, bw, bh);
+                    } else {
+                        pool.push((b, bw, bh));
+                    }
+                }
+                pool[i].0.clone()
+            };
+            self.dc.SetTarget(&bmp);
+            self.dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            self.dc.SetTransform(&m(&Affine::translate(-ox, -oy)));
+            self.dc.DrawImage(&list, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            self.dc.SetTarget(prev.as_ref());
+            self.dc.SetTransform(&m(&Affine::translate(ox, oy).then(&tf)));
+            let dst = D2D_RECT_F { left: 0.0, top: 0.0, right: pw as f32 / k, bottom: ph as f32 / k };
+            let src = dst;
+            self.dc.DrawBitmap(&bmp, Some(&dst), g.opacity, D2D1_INTERPOLATION_MODE_LINEAR, Some(&src), None);
+            for l in lifted {
+                let c = Group { opacity: l.child.opacity * l.op * g.opacity, ..l.child };
+                let mut pushed = 0;
+                for (clip, at) in &l.clips {
+                    let geo = self
+                        .rr_geom(clip)
+                        .and_then(|x| self.factory.CreateTransformedGeometry(&x, &m(&at.then(&tf))).ok());
+                    self.dc.SetTransform(&m(&Affine::ID));
+                    self.layer(geo.map(|x| x.cast().unwrap()), 1.0);
+                    pushed += 1;
+                }
+                self.group(cx, &c, &l.acc.then(&tf));
+                self.dc.SetTransform(&m(&Affine::ID));
+                for _ in 0..pushed {
+                    self.dc.PopLayer();
+                }
             }
             self.dc.SetTransform(&m(parent));
         }
@@ -651,7 +769,16 @@ impl Gfx {
                     }
                     self.brush.SetColor(&cf(*color));
                     let k = cx.dpi / 96.0;
-                    let (rr, hole) = (&snap(rr, tf, k), &snap(hole, tf, k));
+                    // the hole keeps its exact inset from the snapped box (Chromium insets the
+                    // snapped border box by the spread), so a 1.5px ring is 1.5px on every side
+                    let s = snap(rr, tf, k);
+                    let (dx, dy) = (s.rect.x - rr.rect.x, s.rect.y - rr.rect.y);
+                    let (dw, dh) = (s.rect.w - rr.rect.w, s.rect.h - rr.rect.h);
+                    let hole = &RRect {
+                        rect: Rect::new(hole.rect.x + dx, hole.rect.y + dy, hole.rect.w + dw, hole.rect.h + dh),
+                        r: hole.r,
+                    };
+                    let rr = &s;
                     let big = RRect::new(rr.rect.inset(-4.0), 0.0);
                     self.layer(self.rr_geom(rr), 1.0);
                     if let Some(g) = self.ring_geom(&big, hole) {
@@ -908,6 +1035,79 @@ fn snap(rr: &RRect, tf: &Affine, k: f32) -> RRect {
     RRect { rect: snap_rect(&rr.rect, tf, k), r: rr.r }
 }
 
+/// The group's contents with its unclipped animating descendants taken out, each returned
+/// with the transform and opacity of the groups between it and `g`.
+struct Lifted {
+    acc: Affine,
+    op: f32,
+    /// clips of the groups it was lifted out of, each in the space `Affine` maps from
+    clips: Vec<(RRect, Affine)>,
+    child: Group,
+}
+
+fn lift_moving(g: &Group, acc: Affine, op: f32, clips: &[(RRect, Affine)], out: &mut Vec<Lifted>) -> Group {
+    let items = g
+        .items
+        .iter()
+        .filter_map(|c| match c {
+            Cmd::Group(x) if x.moving && x.blur <= 0.05 => {
+                out.push(Lifted { acc, op, clips: clips.to_vec(), child: (**x).clone() });
+                None
+            }
+            Cmd::Group(x) if x.blur <= 0.05 && !x.layer && !x.moving => {
+                let a = x.tf.then(&acc);
+                let mut cl = clips.to_vec();
+                if let Some(c) = x.clip {
+                    cl.push((c, a));
+                }
+                Some(Cmd::Group(Box::new(lift_moving(x, a, op * x.opacity, &cl, out))))
+            }
+            other => Some(other.clone()),
+        })
+        .collect();
+    Group { items, ..g.clone_shallow() }
+}
+
+/// The group with every backdrop removed (the rest of a composited layer's contents).
+fn strip_backdrops(g: &Group) -> Group {
+    let items = g
+        .items
+        .iter()
+        .filter(|c| !matches!(c, Cmd::Backdrop { .. }))
+        .map(|c| match c {
+            Cmd::Group(x) => Cmd::Group(Box::new(strip_backdrops(x))),
+            other => other.clone(),
+        })
+        .collect();
+    Group { items, ..g.clone_shallow() }
+}
+
+/// Only the group's backdrops, inside the groups (transforms, clips) that hold them.
+fn only_backdrops(g: &Group) -> Group {
+    let items = g
+        .items
+        .iter()
+        .filter_map(|c| match c {
+            Cmd::Backdrop { .. } => Some(c.clone()),
+            Cmd::Group(x) => {
+                let x = only_backdrops(x);
+                (!x.items.is_empty()).then(|| Cmd::Group(Box::new(x)))
+            }
+            _ => None,
+        })
+        .collect();
+    Group { items, ..g.clone_shallow() }
+}
+
+/// A view-transition pair inside: it composites against what is behind it, so never rasterise it.
+fn has_under(g: &Group) -> bool {
+    g.items.iter().any(|c| match c {
+        Cmd::Under(..) => true,
+        Cmd::Group(x) => has_under(x),
+        _ => false,
+    })
+}
+
 fn has_backdrop(g: &Group) -> bool {
     g.items.iter().any(|c| match c {
         Cmd::Backdrop { .. } => true,
@@ -921,4 +1121,5 @@ struct DrawCx<'a> {
     scene: &'a ID2D1Bitmap1,
     dpi: f32,
     nback: usize,
+    nlayer: usize,
 }

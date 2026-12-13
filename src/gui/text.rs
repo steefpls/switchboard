@@ -87,6 +87,9 @@ struct FontInfo {
 
 struct Ctx {
     f: IDWriteFactory6,
+    /// The typographic-model system fonts: the only model that knows "Segoe UI Variable"
+    /// and its weight axis (the default WWS collection silently falls back to Segoe UI).
+    typo: Option<IDWriteFontCollection2>,
     ellipsis: HashMap<(Fam, u32, u32), IDWriteInlineObject>,
     formats: HashMap<(Fam, u32, u32), IDWriteTextFormat>,
     cache: HashMap<Key, (Rc<TextObj>, u64)>,
@@ -103,7 +106,9 @@ fn with<R>(f: impl FnOnce(&mut Ctx) -> R) -> R {
         let mut c = c.borrow_mut();
         if c.is_none() {
             let fac: IDWriteFactory6 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.expect("DirectWrite");
+            let typo = unsafe { fac.GetSystemFontCollection(false, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC).ok() };
             *c = Some(Ctx {
+                typo,
                 f: fac,
                 ellipsis: HashMap::new(),
                 formats: HashMap::new(),
@@ -159,17 +164,19 @@ fn format(c: &mut Ctx, fam: Fam, size: f32, weight: f32) -> IDWriteTextFormat {
     if let Some(f) = c.formats.get(&k) {
         return f.clone();
     }
-    // Variable font: exact numeric weights like the browser (500 is a real 500, not 400).
+    // Chromium does not interpolate the weight axis: it picks one of the family's named
+    // instances (CSS.getPlatformFontsForNode reports 500 as "Segoe-UI-Variable-Text-Semibold").
     let opsz = match fam {
         Fam::Text => 10.5,
         Fam::Display => 36.0,
     };
     let axes = [
-        DWRITE_FONT_AXIS_VALUE { axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT, value: weight },
+        DWRITE_FONT_AXIS_VALUE { axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT, value: named_weight(weight) },
         DWRITE_FONT_AXIS_VALUE { axisTag: DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, value: opsz },
     ];
     let tf: IDWriteTextFormat = unsafe {
-        c.f.CreateTextFormat(&HSTRING::from("Segoe UI Variable"), None, &axes, size, &HSTRING::from("en-us"))
+        let coll: Option<IDWriteFontCollection> = c.typo.as_ref().and_then(|t| t.cast().ok());
+        c.f.CreateTextFormat(&HSTRING::from("Segoe UI Variable"), coll.as_ref(), &axes, size, &HSTRING::from("en-us"))
             .map(|f| f.cast().unwrap())
             .or_else(|_| {
                 c.f.cast::<IDWriteFactory>().unwrap().CreateTextFormat(
@@ -186,6 +193,13 @@ fn format(c: &mut Ctx, fam: Fam, size: f32, weight: f32) -> IDWriteTextFormat {
     };
     c.formats.insert(k, tf.clone());
     tf
+}
+
+/// The Segoe UI Variable named instance Chromium (via DirectWrite matching) uses for a CSS weight.
+fn named_weight(w: f32) -> f32 {
+    const NAMED: [f32; 5] = [300.0, 350.0, 400.0, 600.0, 700.0];
+    // nearest; a tie goes to the heavier face (500 → Semibold)
+    NAMED.iter().copied().fold(NAMED[0], |best, n| if (n - w).abs() <= (best - w).abs() { n } else { best })
 }
 
 /// Lay out `text`. `max_w`: wrap / ellipsis width (None = unbounded).

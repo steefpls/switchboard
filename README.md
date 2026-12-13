@@ -163,7 +163,7 @@ cargo build --release
 To build the installer as well, install [NSIS](https://nsis.sourceforge.io) and run:
 
 ```powershell
-makensis /DVERSION=1.1.0 installer\switchboard.nsi   # writes dist\Switchboard_1.1.0_x64-setup.exe
+makensis /DVERSION=1.1.1 installer\switchboard.nsi   # writes dist\Switchboard_1.1.1_x64-setup.exe
 ```
 
 ### The reference design and the parity check
@@ -179,11 +179,16 @@ python tools/record/compare.py tools/record/scenes/modal.txt   # writes web | na
 ```
 
 The native side runs as `switchboard --dev-record <scene> <out-dir>`, which renders offscreen and never touches
-your audio devices, mouse or keyboard. Across the 83 frames in `tools/record/scenes`, 1.1 differs from the
-reference by about 1% of pixels, mostly text anti-aliasing.
+your audio devices, mouse or keyboard. The 24 scenes in `tools/record/scenes` (143 frames) cover every page, hover,
+press, toggle, drag and drop, menu, dialog, toast, tooltip, notice, empty state, scroll and the switch popup.
+Two numbers come out per frame: the share of pixels that differ by more than 24 levels (0.57% on average, most of
+it glyph anti-aliasing: DirectWrite and Skia rasterise text a little differently), and the same count after a
+1.2 px blur of both, which washes that out and leaves anything misplaced, mistimed or miscoloured (0.50% on
+average, median 0.35%). `--noise` renders the reference twice to show how much of a difference is the browser's
+own jitter: the first frames of a page change vary by several percent between two Chromium runs.
 
-The GIFs and screenshots in this README come from `tools/record/record.py`, which drives the reference UI in
-headless Edge against the same mock.
+The GIFs and screenshots in this README are the native app, recorded by `tools/record/media.py`: the same
+offscreen player on a virtual clock, with a drawn cursor and eased, human-paced pointer motion.
 
 ## How it works
 
@@ -207,7 +212,7 @@ src/
   record.rs   Offscreen scene player used by the parity check
 ui/           The 1.0 HTML/CSS/JS interface, kept as the design reference
 installer/    NSIS script and artwork
-tools/record/ Parity check (compare.py, scenes/) and README media recorder
+tools/record/ Parity check (compare.py, scenes/) and the README media recorder (media.py)
 ```
 
 Setting the default device uses the undocumented `IPolicyConfig` COM interface, the same one every Windows audio

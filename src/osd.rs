@@ -86,7 +86,7 @@ pub fn frame(o: &Osd, t: f32, accent: Color, reduced: bool) -> (Group, bool) {
         .matrix(46.0, 46.0)
         .then(&Affine::translate(12.0, (bh - 46.0) / 2.0));
     let g = glyph(&o.icon);
-    inner.group(im, iop, None, |p| {
+    inner.moving_group(im, iop, !out && t < 0.66, |p| {
         p.outer(tile, &ish);
         p.fill(tile, ibg);
         p.icon(g, 12.0, 12.0, 22.0, ifg, 2.0);
@@ -120,10 +120,12 @@ pub fn frame(o: &Osd, t: f32, accent: Color, reduced: bool) -> (Group, bool) {
     let tx0 = 12.0 + 46.0 + 14.0;
     let ty0 = (bh - text_h) / 2.0;
     let (top, ttx) = slide(0.08);
-    inner.group(Affine::translate(tx0 + ttx, ty0), top, None, |p| p.text(tobj.clone(), 0.0, 0.0, hex("#f5f5f7")));
+    inner.moving_group(Affine::translate(tx0 + ttx, ty0), top, !out && t < 0.58, |p| {
+        p.text(tobj.clone(), 0.0, 0.0, hex("#f5f5f7"))
+    });
     if !o.subtitle.is_empty() {
         let (sop, stx) = slide(0.14);
-        inner.group(Affine::translate(tx0 + stx, ty0 + tobj.h), sop, None, |p| {
+        inner.moving_group(Affine::translate(tx0 + stx, ty0 + tobj.h), sop, !out && t < 0.64, |p| {
             p.text(sobj.clone(), 0.0, 0.0, hex("#a8a8b3"))
         });
     }
@@ -149,7 +151,13 @@ pub fn frame(o: &Osd, t: f32, accent: Color, reduced: bool) -> (Group, bool) {
 
     let m = Xf { ty, sx: sc, sy: sc, ..Xf::default() }.matrix(bw, bh).then(&Affine::translate(bx, by));
     let root = Group {
-        items: vec![Cmd::Group(Box::new(Group { tf: m, opacity: op, items: p.items, ..Default::default() }))],
+        items: vec![Cmd::Group(Box::new(Group {
+            tf: m,
+            opacity: op,
+            items: p.items,
+            moving: busy && (out || t < 0.55),
+            ..Default::default()
+        }))],
         ..Default::default()
     };
     // the window (body) clips anything wider than 420

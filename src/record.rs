@@ -451,6 +451,24 @@ impl Run {
                 d.key(t, vk, true, mods);
                 d.key(t, vk, false, mods);
             }
+            // keydown|keyup <key> [<modifiers held after the event>|none]: one half of a press;
+            // a lone modifier name is that modifier's own key
+            "keydown" | "keyup" => {
+                let (mut vk, mut mods) = parse_key(a[1])?;
+                if vk == 0 {
+                    vk = match mods {
+                        1 => 0x12,
+                        2 => 0x11,
+                        4 => 0x10,
+                        8 => 0x5B,
+                        _ => return Err(format!("{} needs one key", a[0])),
+                    };
+                }
+                if let Some(m) = a.get(2) {
+                    mods = if *m == "none" { 0 } else { parse_key(m)?.1 };
+                }
+                self.drv()?.key(t, vk, a[0] == "keydown", mods);
+            }
             "shot" => self.shot(a[1])?,
             "rect2" => {
                 let key = if a[2].starts_with('#') { guid(a[2][1..].parse().unwrap_or(1)) } else { a[2].to_string() };

@@ -293,11 +293,12 @@ function sortable(container, itemSel, { onDrop, onLive } = {}) {
   });
 }
 
-function leave(el, cls = 'leaving') {
+function leave(el, cls = 'leaving', keep = false) {
   return new Promise((res) => {
-    if (!el || reduced) { el?.remove(); return res(); }
+    if (!el || reduced) { if (!keep) el?.remove(); return res(); }
     el.classList.add(cls);
-    const done = () => { el.remove(); res(); };
+    let ended = false;
+    const done = () => { if (ended) return; ended = true; if (!keep) el.remove(); res(); };
     el.addEventListener('animationend', done, { once: true });
     setTimeout(done, 600);
   });
@@ -835,17 +836,24 @@ function hkSub(h) {
   return 'Toggles mute on whatever is default right now';
 }
 
+function hkPill(enabled, inf) {
+  if (!enabled) return '<span class="pill idle">Off</span>';
+  if (inf.error) return `<span class="pill err" data-tip="${esc(inf.error)}">Conflict</span>`;
+  if (!inf.connected) return '<span class="pill idle" data-tip="Will work again as soon as this device is connected">Not connected</span>';
+  return '<span class="pill ok">Ready</span>';
+}
+
 function renderHotkeys(fresh) {
   const v = $('#view');
   const hk = S.config.hotkeys;
   const info = new Map(S.hotkeys.map((x) => [x.id, x]));
+  // a refresh rebuilds the rows: only rows that were not on screen before play key-in
+  const shown = new Set($$('.list .row', v).map((r) => r.dataset.id));
   const rows = hk.map((h, i) => {
     const inf = info.get(h.id) || {};
-    let pill = '<span class="pill ok">Ready</span>';
-    if (!h.enabled) pill = '<span class="pill idle">Off</span>';
-    else if (inf.error) pill = `<span class="pill err" data-tip="${esc(inf.error)}">Conflict</span>`;
-    else if (!inf.connected) pill = '<span class="pill idle" data-tip="Will work again as soon as this device is connected">Not connected</span>';
-    return `<div class="row ${h.enabled ? '' : 'off'} ${fresh ? 'rise' : ''}" style="--i:${i}" data-key="${h.id}" data-id="${h.id}">
+    const known = !fresh && shown.has(String(h.id));
+    const pill = hkPill(h.enabled, inf);
+    return `<div class="row ${h.enabled ? '' : 'off'} ${fresh ? 'rise' : ''} ${known ? 'known' : ''}" style="--i:${i}" data-key="${h.id}" data-id="${h.id}">
       ${gripBtn()}
       <div class="keys">${kbds(comboParts(h.mods, h.vk))}${h.mods ? '' : `<span class="kwarn" data-tip="No modifier key: while Switchboard runs, ${esc(vkName(h.vk))} only switches audio and no longer reaches other apps">${ic('alert')}</span>`}</div>
       <div class="rt"><b>${esc(hkTitle(h))}</b><span>${esc(hkSub(h))}</span></div>
@@ -869,7 +877,8 @@ function renderHotkeys(fresh) {
   $('#add-hk').onclick = () => hotkeyEditor(null);
   $('#add-hk2')?.addEventListener('click', () => hotkeyEditor(null));
   const listEl = $('.list', v);
-  if (listEl) sortable(listEl, '.row', { onDrop: (ids) => { call('reorder_hotkeys', { ids: ids.map(Number) }); } });
+  // touch: the refresh that follows the save waits until the drop's spring has settled
+  if (listEl) sortable(listEl, '.row', { onDrop: (ids) => { touch('hk'); call('reorder_hotkeys', { ids: ids.map(Number) }); } });
   $$('.row', v).forEach((row) => {
     const h = hk.find((x) => x.id === +row.dataset.id);
     row.addEventListener('click', async (e) => {
@@ -880,6 +889,8 @@ function renderHotkeys(fresh) {
         const on = b.getAttribute('aria-checked') !== 'true';
         b.setAttribute('aria-checked', on);
         row.classList.toggle('off', !on);
+        // the pill follows the switch now, not when the saved state comes back
+        $('.pill', row).outerHTML = hkPill(on, S.hotkeys.find((x) => x.id === h.id) || {});
         touch('hk');
         call('save_hotkey', { hotkey: { ...h, enabled: on } });
       } else if (act === 'del') {
@@ -1120,7 +1131,9 @@ function renderAuto(fresh) {
           break;
         }
         case 'rm': {
-          await leave(b.closest('.prow'));
+          // keep the row until flip() has measured where the others were, so they slide up
+          // into its place instead of jumping
+          await leave(b.closest('.prow'), 'leaving', true);
           list.splice(k, 1);
           save(p.enabled, list);
           flip(() => $$(`.panel[data-flow="${flow}"] .prow`), () => { clearTimeout(renderTimer); renderAuto(false); });
