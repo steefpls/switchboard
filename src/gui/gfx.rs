@@ -55,25 +55,25 @@ pub struct Gfx {
 impl Drop for Gfx {
     /// D3D11 frees released resources lazily; flush so closing the window gives the memory back.
     fn drop(&mut self) {
-        self.scratch.borrow_mut().clear();
-        self.layers.borrow_mut().clear();
-        self.isos.borrow_mut().clear();
+        self.trim();
         self.icons.borrow_mut().clear();
-        unsafe {
-            self.dc.SetTarget(None);
-            if let Ok(ctx) = self.d3d.GetImmediateContext() {
-                ctx.ClearState();
-                ctx.Flush();
-            }
-        }
+        self.dashes.borrow_mut().clear();
+        clear_icon_hit();
     }
 }
+
+/// Most bitmaps each pool keeps between frames. A frame that needs more draws into a
+/// transient bitmap instead, so a pathological scene cannot pin memory.
+const MAX_SCRATCH: usize = 4;
+const MAX_LAYERS: usize = 8;
+const MAX_ISOS: usize = 3;
 
 pub struct Surface {
     pub swap: IDXGISwapChain1,
     _target: IDCompositionTarget,
     _visual: IDCompositionVisual,
     back: Option<ID2D1Bitmap1>,
+    /// window-sized copy of the frame, only kept while a frame has backdrops to read from
     scene: Option<ID2D1Bitmap1>,
     pub w: u32,
     pub h: u32,
@@ -185,6 +185,33 @@ impl Gfx {
         }
     }
 
+    /// Hand back everything that only serves drawing: the bitmap pools, the surface's scene copy,
+    /// D2D's resource cache and D3D's deferred frees. All of it is rebuilt on the next frame.
+    pub fn trim(&self) {
+        self.scratch.borrow_mut().clear();
+        self.layers.borrow_mut().clear();
+        self.isos.borrow_mut().clear();
+        unsafe {
+            self.dc.SetTarget(None);
+            if let Ok(dev) = self.dc.GetDevice() {
+                dev.ClearResources(0);
+            }
+            if let Ok(ctx) = self.d3d.GetImmediateContext() {
+                ctx.ClearState();
+                ctx.Flush();
+            }
+            if let Ok(d3) = self.d3d.cast::<IDXGIDevice3>() {
+                d3.Trim();
+            }
+        }
+    }
+
+    /// `trim`, plus the surface's own scratch bitmap (the idle window keeps only its swapchain).
+    pub fn trim_surface(&self, s: &mut Surface) {
+        s.scene = None;
+        self.trim();
+    }
+
     pub fn surface(&self, hwnd: HWND, w: u32, h: u32, dpi: f32) -> Result<Surface> {
         unsafe {
             let fac: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
@@ -197,7 +224,7 @@ impl Gfx {
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 BufferCount: 2,
                 Scaling: DXGI_SCALING_STRETCH,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
                 Flags: 0,
             };
@@ -243,22 +270,31 @@ impl Gfx {
                     colorContext: ManuallyDrop::new(None),
                 };
                 s.back = Some(self.dc.CreateBitmapFromDxgiSurface(&surf, Some(&props))?);
-                s.scene = Some(bitmap(&self.dc, s.w, s.h, s.dpi, D2D1_BITMAP_OPTIONS_TARGET)?);
             }
-            let scene = s.scene.clone().unwrap();
-            self.draw_scene(&scene, s.dpi, root, clear)?;
-            self.dc.SetTarget(s.back.as_ref().unwrap());
-            self.dc.SetDpi(s.dpi, s.dpi);
-            self.dc.BeginDraw();
-            self.dc.SetTransform(&m(&Affine::ID));
-            self.dc.DrawImage(
-                &scene,
-                None,
-                None,
-                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                D2D1_COMPOSITE_MODE_SOURCE_COPY,
-            );
-            self.dc.EndDraw(None, None)?;
+            let back = s.back.clone().unwrap();
+            if !has_backdrop(root) {
+                // nothing reads the frame back: draw straight into the swapchain buffer
+                self.draw_scene(&back, s.dpi, root, clear)?;
+            } else {
+                // backdrops blur what is behind them, which needs a bitmap D2D can read
+                if s.scene.is_none() {
+                    s.scene = Some(bitmap(&self.dc, s.w, s.h, s.dpi, D2D1_BITMAP_OPTIONS_TARGET)?);
+                }
+                let scene = s.scene.clone().unwrap();
+                self.draw_scene(&scene, s.dpi, root, clear)?;
+                self.dc.SetTarget(&back);
+                self.dc.SetDpi(s.dpi, s.dpi);
+                self.dc.BeginDraw();
+                self.dc.SetTransform(&m(&Affine::ID));
+                self.dc.DrawImage(
+                    &scene,
+                    None,
+                    None,
+                    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    D2D1_COMPOSITE_MODE_SOURCE_COPY,
+                );
+                self.dc.EndDraw(None, None)?;
+            }
             self.dc.SetTarget(None);
             // the host paces frames with DwmFlush, so several windows can animate at once
             s.swap.Present(0, DXGI_PRESENT(0)).ok()?;
@@ -285,6 +321,18 @@ impl Gfx {
             }
             read.Unmap()?;
             Ok(out)
+        }
+    }
+
+    /// Draw one frame offscreen and wait until the device has finished it (`SB_BENCH`, record mode).
+    pub fn bench_draw(&self, w: u32, h: u32, dpi: f32, root: &Group, clear: Color) -> Result<()> {
+        unsafe {
+            let scene = bitmap(&self.dc, w, h, dpi, D2D1_BITMAP_OPTIONS_TARGET)?;
+            self.draw_scene(&scene, dpi, root, clear)?;
+            let read = bitmap(&self.dc, 1, 1, dpi, D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?;
+            read.CopyFromBitmap(None, &scene, Some(&D2D_RECT_U { left: 0, top: 0, right: 1, bottom: 1 }))?;
+            read.Map(D2D1_MAP_OPTIONS_READ)?;
+            read.Unmap()
         }
     }
 
@@ -529,9 +577,16 @@ impl Gfx {
                 }
                 if pool.len() <= i {
                     let Ok(b) = bitmap(&self.dc, s.width, s.height, cx.dpi, D2D1_BITMAP_OPTIONS_TARGET) else { return };
-                    pool.push((b, s.width, s.height));
+                    if i >= MAX_ISOS {
+                        // over the cap: used for this frame only
+                        b
+                    } else {
+                        pool.push((b.clone(), s.width, s.height));
+                        b
+                    }
+                } else {
+                    pool[i].0.clone()
                 }
-                pool[i].0.clone()
             };
             let prev = self.dc.GetTarget().ok();
             self.dc.SetTarget(&surface);
@@ -584,12 +639,14 @@ impl Gfx {
                     let (bw, bh) = (pw.div_ceil(64) * 64, ph.div_ceil(64) * 64);
                     let Ok(b) = bitmap(&self.dc, bw, bh, cx.dpi, D2D1_BITMAP_OPTIONS_TARGET) else { return };
                     if i < pool.len() {
-                        pool[i] = (b, bw, bh);
-                    } else {
-                        pool.push((b, bw, bh));
+                        pool[i] = (b.clone(), bw, bh);
+                    } else if i < MAX_LAYERS && i == pool.len() {
+                        pool.push((b.clone(), bw, bh));
                     }
+                    b
+                } else {
+                    pool[i].0.clone()
                 }
-                pool[i].0.clone()
             };
             self.dc.SetTarget(&bmp);
             self.dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -958,9 +1015,13 @@ impl Gfx {
                 }
                 if s.len() <= i {
                     let Ok(b) = bitmap(&self.dc, sw, sh, cx.dpi, D2D1_BITMAP_OPTIONS_NONE) else { return };
-                    s.push((b, sw, sh));
+                    if i < MAX_SCRATCH {
+                        s.push((b.clone(), sw, sh));
+                    }
+                    b
+                } else {
+                    s[i].0.clone()
                 }
-                s[i].0.clone()
             };
             let _ = self.dc.Flush(None, None);
             let src = D2D_RECT_U { left: x0, top: y0, right: x1, bottom: y1 };
@@ -1177,16 +1238,21 @@ fn icon_geometry(factory: &ID2D1Factory1, name: &str, winding: bool) -> Option<I
     }
 }
 
+/// factory, round-cap stroke style, and the geometries built so far
+type HitCache = (ID2D1Factory1, ID2D1StrokeStyle, HashMap<&'static str, ID2D1PathGeometry1>);
+thread_local! {
+    static HIT: std::cell::RefCell<Option<HitCache>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Drop the hit-test geometries and their factory (the window closed).
+pub fn clear_icon_hit() {
+    HIT.with(|h| *h.borrow_mut() = None);
+}
+
 /// Whether a point in an icon's 24-unit viewBox is on what the browser hit-tests for an SVG
 /// shape (`pointer-events: visiblePainted`): its fill when filled, and its stroke, with the
 /// set's round caps and joins.
 pub fn icon_contains(name: &'static str, u: f32, v: f32, stroke: f32, filled: bool) -> bool {
-    /// factory, round-cap stroke style, and the geometries built so far
-    type HitCache = (ID2D1Factory1, ID2D1StrokeStyle, HashMap<&'static str, ID2D1PathGeometry1>);
-    thread_local! {
-        static HIT: std::cell::RefCell<Option<HitCache>> =
-            const { std::cell::RefCell::new(None) };
-    }
     HIT.with(|h| {
         let mut h = h.borrow_mut();
         if h.is_none() {

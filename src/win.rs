@@ -36,6 +36,12 @@ const TITLEBAR: f32 = 44.0;
 const WINBTNS: f32 = 92.0;
 const RESIZE: f32 = 6.0;
 const TIMER_SIZEMOVE: usize = 1;
+/// A window that has drawn nothing for this long hands its bitmap pools back.
+const IDLE_TRIM: f64 = 2.0;
+/// The popup's graphics are released this long after it hides.
+const OSD_LINGER: f64 = 4.0;
+/// Seconds between releasing the graphics and compacting the heap.
+const RELEASE_SETTLE: f64 = 1.5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 // ------------------------------------------------------------------ clock
@@ -119,6 +125,9 @@ struct MainWin {
     busy: bool,
     dirty: bool,
     shown: bool,
+    /// when the window last drew a frame (the pools are handed back after a quiet spell)
+    drawn_at: f64,
+    trimmed: bool,
 }
 
 struct OsdWin {
@@ -140,6 +149,8 @@ struct Shell {
     exit: bool,
     hash: String,
     sys_dark: bool,
+    /// when to compact the heap and trim the working set after the graphics were released
+    trim_at: Option<f64>,
 }
 
 fn with_shell<R>(f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
@@ -180,6 +191,9 @@ impl Shell {
         if self.main.is_none() && self.osd.is_none() {
             self.gfx = None;
             crate::gui::text::clear();
+            crate::gui::gfx::clear_icon_hit();
+            // D3D and DWM free lazily: compact once they have let go
+            self.trim_at = Some(now() + RELEASE_SETTLE);
         }
     }
 
@@ -334,6 +348,8 @@ impl Shell {
                 busy: true,
                 dirty: true,
                 shown: false,
+                drawn_at: now(),
+                trimmed: false,
             });
             self.apply_dark();
             // the window is revealed when app-in starts (render_main), as ui_ready did
@@ -413,6 +429,8 @@ impl Shell {
                 }
             }
         }
+        m.drawn_at = t;
+        m.trimmed = false;
         let Some(g) = self.gfx.as_ref() else { return };
         if let Err(e) = g.present(&mut m.surf, &f.root, clear) {
             logf!("present: {e}");
@@ -765,26 +783,50 @@ impl Shell {
             if !m.minimized && (m.dirty || m.busy || due) {
                 self.render_main();
             }
-            if let Some(m) = &self.main {
+            if let Some(m) = &mut self.main {
                 anim |= m.busy && !m.minimized;
                 wake = m.drv.next_wake();
+                // nothing drawn for a while: let the pools and D2D's caches go
+                if (m.minimized || (!m.busy && !m.dirty)) && !m.trimmed {
+                    let at = m.drawn_at + IDLE_TRIM;
+                    if t >= at {
+                        if let Some(g) = &self.gfx {
+                            g.trim_surface(&mut m.surf);
+                        }
+                        m.trimmed = true;
+                    } else {
+                        wake = Some(wake.map_or(at, |w| w.min(at)));
+                    }
+                }
             }
         }
         if self.osd.is_some() {
             anim |= self.render_osd();
             if let Some(o) = &self.osd {
                 if !o.shown {
-                    let gone = o.hidden_at + 60.0;
+                    let gone = o.hidden_at + OSD_LINGER;
                     if t >= gone {
                         let o = self.osd.take().unwrap();
                         unsafe {
                             let _ = DestroyWindow(o.hwnd);
                         }
+                        // the swapchain goes before the device it belongs to
+                        drop(o);
                         self.release_gfx_if_idle();
                     } else {
                         wake = Some(wake.map_or(gone, |w| w.min(gone)));
                     }
                 }
+            }
+        }
+        if let Some(at) = self.trim_at {
+            if self.main.is_some() || self.osd.is_some() {
+                self.trim_at = None;
+            } else if t >= at {
+                self.trim_at = None;
+                sys::trim_memory();
+            } else {
+                wake = Some(wake.map_or(at, |w| w.min(at)));
             }
         }
         (anim, wake)
@@ -1074,6 +1116,7 @@ pub fn run(ctl: Arc<Ctl>, host: Host, rx: Receiver<HostCmd>, show: bool) {
             gfx: None,
             main: None,
             osd: None,
+            trim_at: None,
             exit: false,
             hash,
             sys_dark: !sys::apps_light(),
