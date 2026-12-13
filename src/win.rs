@@ -125,7 +125,11 @@ struct OsdWin {
     hwnd: HWND,
     surf: Surface,
     osd: Option<Osd>,
+    /// When the popup was (re)shown: the countdown and fade-out run from here.
     t0: f64,
+    /// When its entrance animation started; later than `t0` never, earlier only when a
+    /// volume popup was updated in place.
+    tin0: f64,
     shown: bool,
     hidden_at: f64,
 }
@@ -676,8 +680,15 @@ impl Shell {
                 let _ = g.resize(&mut w.surf, pw as u32, ph as u32, scale * 96.0);
             }
         }
+        // Rapid wheel notches update the popup that is already up: its entrance has played,
+        // so only the time-on-screen restarts (unless it is already fading out).
+        let t = now();
+        let live = w.shown && w.osd.as_ref().is_some_and(|p| p.level.is_some()) && ((t - w.t0) as f32) < osd::OUT_AT;
+        if !(live && o.level.is_some()) {
+            w.tin0 = t;
+        }
         w.osd = Some(o);
-        w.t0 = now();
+        w.t0 = t;
         self.render_osd();
         let Some(w) = &mut self.osd else { return };
         if !w.shown {
@@ -717,7 +728,7 @@ impl Shell {
                 return Err(windows::core::Error::from(E_FAIL));
             };
             let surf = g.surface(hwnd, osd::W as u32, osd::H as u32, 96.0)?;
-            Ok(OsdWin { hwnd, surf, osd: None, t0: 0.0, shown: false, hidden_at: 0.0 })
+            Ok(OsdWin { hwnd, surf, osd: None, t0: 0.0, tin0: 0.0, shown: false, hidden_at: 0.0 })
         }
     }
 
@@ -743,7 +754,7 @@ impl Shell {
             }
             return false;
         }
-        let (g, busy) = osd::frame(o, el, accent, reduced);
+        let (g, busy) = osd::frame_at(o, (t - w.tin0) as f32, el, accent, reduced);
         if let Some(gfx) = &self.gfx {
             if let Err(e) = gfx.present(&mut w.surf, &g, Color::default()) {
                 logf!("osd present: {e}");

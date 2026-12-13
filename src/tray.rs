@@ -48,17 +48,39 @@ pub fn create(ctl: Arc<Ctl>, host: Host) -> Option<Tray> {
             }
         }
     })));
+    crate::wheel::start(ctl.clone());
     TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
-        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
-            if ctl.st.lock().cfg.settings.tray_click == "cycle" {
-                let c = ctl.clone();
-                std::thread::spawn(move || c.cycle(Flow::Playback, None, true));
-            } else {
-                host.send(HostCmd::ShowMain);
+        // the wheel hook lives only while the pointer is over the icon (any event that
+        // carries the rect means it is; a right-click hands the pointer to the menu)
+        match &ev {
+            TrayIconEvent::Click { button: MouseButton::Right, .. } | TrayIconEvent::Leave { .. } => {
+                crate::wheel::leave()
             }
+            TrayIconEvent::Enter { rect, .. }
+            | TrayIconEvent::Move { rect, .. }
+            | TrayIconEvent::Click { rect, .. }
+            | TrayIconEvent::DoubleClick { rect, .. } => crate::wheel::hover(rect),
+            _ => {}
+        }
+        let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, .. } = ev else { return };
+        let (tray_click, middle) = {
+            let st = ctl.st.lock();
+            (st.cfg.settings.tray_click.clone(), st.cfg.settings.tray_middle_click)
+        };
+        match button {
+            MouseButton::Left if tray_click == "cycle" => cycle_outputs(&ctl),
+            MouseButton::Left => host.send(HostCmd::ShowMain),
+            // the same action (and popup) as the "cycle outputs" hotkey
+            MouseButton::Middle if middle => cycle_outputs(&ctl),
+            _ => {}
         }
     }));
     Some(Tray { icon, key: String::new(), menu_key: String::new() })
+}
+
+fn cycle_outputs(ctl: &Arc<Ctl>) {
+    let c = ctl.clone();
+    std::thread::spawn(move || c.cycle(Flow::Playback, None, true));
 }
 
 /// Which devices the menu offers: favourites if any are connected, else all connected.
@@ -87,6 +109,7 @@ fn trunc(s: &str, n: usize) -> String {
 
 impl Tray {
     pub fn update(&mut self, cfg: &Config, devs: &[Device]) {
+        crate::wheel::set_enabled(cfg.settings.tray_scroll_volume);
         let out = devs.iter().find(|d| d.flow == Flow::Playback && d.default && d.active());
         let inp = devs.iter().find(|d| d.flow == Flow::Recording && d.default && d.active());
 

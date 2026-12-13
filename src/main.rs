@@ -13,6 +13,7 @@ mod record;
 mod resolve;
 mod sys;
 mod tray;
+mod wheel;
 mod win;
 
 use windows::core::w;
@@ -72,6 +73,7 @@ fn main() {
             title: "Switchboard".into(),
             subtitle: "OSD preview".into(),
             warn: false,
+            level: None,
         }));
     }
     win::run(ctl, host, rx, show);

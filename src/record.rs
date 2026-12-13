@@ -102,6 +102,8 @@ impl Mock {
                 osd: true,
                 osd_position: "bottom".into(),
                 tray_click: "window".into(),
+                tray_middle_click: true,
+                tray_scroll_volume: true,
                 show_disabled: false,
                 show_unplugged: false,
                 theme: "dark".into(),
@@ -425,8 +427,24 @@ impl Run {
                 let rest = a[3..].join(" ");
                 let (title, sub) =
                     rest.split_once('|').map(|(x, y)| (x.trim(), y.trim())).unwrap_or((rest.as_str(), ""));
-                let o =
-                    crate::ctl::Osd { icon: a[2].into(), title: title.into(), subtitle: sub.into(), warn: a[1] == "1" };
+                let o = crate::ctl::Osd {
+                    icon: a[2].into(),
+                    title: title.into(),
+                    subtitle: sub.into(),
+                    warn: a[1] == "1",
+                    level: None,
+                };
+                self.osd = Some((o, t));
+            }
+            "osdvol" => {
+                // osdvol <warn 0|1> <icon> <level 0..100> <title>
+                let o = crate::ctl::Osd {
+                    icon: a[2].into(),
+                    title: a[4..].join(" "),
+                    subtitle: String::new(),
+                    warn: a[1] == "1",
+                    level: Some(f(3)? / 100.0),
+                };
                 self.osd = Some((o, t));
             }
             "wait" => self.advance(f(1)? as f64),
