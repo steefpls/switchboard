@@ -68,6 +68,10 @@ pub struct Settings {
     pub osd: bool,
     pub osd_position: String,
     pub tray_click: String,
+    /// Middle-click on our tray icon cycles outputs.
+    pub tray_middle_click: bool,
+    /// Mouse wheel over our tray icon changes the default output's volume.
+    pub tray_scroll_volume: bool,
     pub show_disabled: bool,
     pub show_unplugged: bool,
     pub theme: String,
@@ -83,6 +87,8 @@ impl Default for Settings {
             osd: true,
             osd_position: "bottom".into(),
             tray_click: "window".into(),
+            tray_middle_click: true,
+            tray_scroll_volume: true,
             show_disabled: false,
             show_unplugged: false,
             theme: "system".into(),
