@@ -1,15 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.1.3 — 2026-12-14
 
-- The window runs in its own process (`switchboard.exe --ui`, started by the tray process over anonymous pipes).
-  The tray process never loads the window's graphics, and closing the window returns all of its memory to Windows
+Tray gestures, a compact window, and ~3 MB in the tray even after the window has been open.
 
-Less memory, smaller exe.
-
-- Closing the window gives everything back: the graphics device, swapchain, bitmap pools, DirectWrite and the
-  icon hit-test geometry are released, the heap is compacted and the working set trimmed. The process
-  settles at ~1.5 MB private working set (was ~5 MB) and ~5 MB committed (was ~8 MB)
+- Middle-click the tray icon to step through your favourite outputs, and scroll over it to change the volume
+  (2% steps, with a volume popup). Both can be turned off in Settings → Behaviour
+- Compact window: Settings → Appearance → Window → Compact is a narrow quick-switch list of outputs and inputs, with
+  volume and mute on each row. Full and compact each remember their own size and position
+- The window runs in its own process (`switchboard.exe --ui`, started by the tray process and connected to it by
+  private pipes). The tray process never loads the window's graphics, and closing the window ends that process,
+  so the app is back to ~3 MB private memory right after closing it (was ~8 MB)
 - The app opts into the Windows segment heap, which returns freed pages to the OS much better
 - The switch popup releases its graphics 4 s after it hides (was 60 s)
 - An open window that has drawn nothing for 2 s hands back its bitmap pools and Direct2D caches
@@ -17,6 +18,8 @@ Less memory, smaller exe.
 - Frames without backdrop blur draw straight into the swapchain buffer (no window-sized copy); the swapchain
   uses flip-discard
 - Built with `opt-level = "s"`: the exe is 18% smaller with no measurable change in frame time
+- Right-clicking keeps a control pressed until just after release, as in 1.0; the app's opening colours, the
+  Settings switches' alignment and scrolling the Settings page match 1.0 more closely
 
 ## 1.1.2 — 2026-12-13
 
@@ -57,7 +60,7 @@ The interface is now drawn natively. Same look, same animations, a fraction of t
 - Rewrote the UI in Rust on Direct2D, DirectWrite and DirectComposition (layout by taffy). WebView2 and Tauri are gone
 - Every page, menu, dialog, toast, tooltip and the switch popup match 1.0 frame for frame, checked by an automated
   side-by-side comparison against the original HTML/CSS
-- Memory: ~3 MB in the tray (was ~7 MB), ~115 MB with the window open even without a GPU (was ~180 MB)
+- Memory: ~3 MB in the tray (was ~7 MB), ~115 MB with the window open (was ~180 MB)
 - One 6 MB exe and a 2 MB installer, with nothing else to install
 - New per-user NSIS installer that upgrades 1.0 in place and keeps your settings
 - The window renders only while something moves, paced to the display

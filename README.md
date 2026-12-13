@@ -7,7 +7,7 @@
 **A fast, good-looking audio device switcher for Windows, with hotkeys that never break.**
 
 Switch your speakers, headphones and microphones from a hotkey, the tray, or a sleek native window.
-Written in Rust and drawn natively with Direct2D: a single 6 MB exe with no WebView, using ~3 MB of RAM in the tray.
+Written in Rust and drawn natively with Direct2D: a single 5 MB exe with no WebView, using ~3 MB of RAM in the tray.
 
 [Download](https://github.com/steefpls/switchboard/releases/latest) ·
 [Features](#features) ·
@@ -44,9 +44,10 @@ Hotkeys, favourites and priorities survive replugging, new ports, driver updates
 - **On-screen display.** A small popup confirms each hotkey switch on the monitor your mouse is on. It never
   steals focus and stays hidden while a fullscreen game is running.
 - **Tray icon** that shows the current output (and when it's muted), with a one-click switching menu.
+  Middle-click it to step through your favourite outputs; scroll over it to change the volume.
 - **Drag to reorder.** Grab the ⠿ handle to arrange device cards, hotkeys and auto-switch priorities. The order
   carries over to the tray menu and to cycling. Arrow keys work on the handle too.
-- **Compact window.** Settings → Window → Compact swaps the sidebar and pages for a narrow quick-switch list: Output and
+- **Compact window.** Settings → Appearance → Window → Compact swaps the sidebar and pages for a narrow quick-switch list: Output and
   Input, one row per device with its volume and mute. Each mode remembers its own position.
 - **Favourites**, enabling and disabling devices, and a shortcut to the classic Sound panel.
 - **Imports your Audio Switcher hotkeys** on first run.
@@ -108,18 +109,21 @@ Each hotkey switch is confirmed on the monitor your mouse is on, without taking 
 ## Lightweight
 
 Since 1.1 the whole UI is drawn natively (Direct2D, DirectWrite and DirectComposition, laid out with
-[taffy](https://github.com/DioxusLabs/taffy)). There is no browser engine, so there is one process and no runtime to
-install. Closing the window releases the GPU device and every cached text layout, so the copy that stays in the tray
-is small again within a few seconds. Measured on Windows 11 (release build):
+[taffy](https://github.com/DioxusLabs/taffy)). There is no browser engine and no runtime to install.
+
+The window runs in its own process. The part that stays in the tray (hotkeys, tray icon, device listener,
+auto-switch, the switch popup) never loads the window's graphics; opening the window starts a second copy of the
+exe, and closing it ends that copy, so every byte the window used goes back to Windows. Measured on Windows 11
+(release build, AMD Radeon RX 7900 XTX):
 
 | State | Private memory | CPU |
 |---|---|---|
-| In the tray, window never opened | **2.8 MB** (1 process) | idle |
-| In the tray, after the window was opened and closed | ~8.5 MB | idle |
-| Window open, nothing playing | ~115 MB* | idle between frames |
+| In the tray, window never opened | **2.9 MB** | idle |
+| In the tray, after the window was opened and closed | **3.0 MB** | idle |
+| Window open, nothing playing | 3.3 MB + ~125 MB for the window* | idle between frames |
 
-\* Measured on a machine without a GPU, where Direct3D falls back to software rendering (WARP); with a GPU most
-of this lives in video memory instead. 1.0 needed ~180 MB here (WebView2).
+\* Most of the window's memory is the graphics driver's own (Direct3D, here AMD's), loaded into the window's
+process. 1.0 needed ~180 MB here (WebView2). Opening the window takes about 0.14 s.
 
 The window only renders while something is animating and is paced to the display, so a still window costs no CPU.
 Level meters only send updates when a level actually changes, so a silent system costs nothing.
@@ -146,6 +150,8 @@ Settings live in `%APPDATA%\Switchboard\config.json`, next to a small log file.
   only, add a hotkey, add to auto-switch, disable.
 - **★** marks a favourite. Favourites fill the tray menu and are what cycle hotkeys step through.
 - **Tray:** left-click opens the window (or cycles outputs; you choose). Right-click opens the quick menu.
+  Middle-click switches to the next favourite output, and the scroll wheel changes the volume (both can be
+  turned off in Settings).
 - **Hotkeys → Add hotkey**, press your combination, pick what it does. Use **Test** to try it before saving.
 - `Ctrl+1` to `Ctrl+5` switch pages.
 
@@ -165,7 +171,7 @@ cargo build --release
 To build the installer as well, install [NSIS](https://nsis.sourceforge.io) and run:
 
 ```powershell
-makensis /DVERSION=1.1.2 installer\switchboard.nsi   # writes dist\Switchboard_1.1.2_x64-setup.exe
+makensis /DVERSION=1.1.3 installer\switchboard.nsi   # writes dist\Switchboard_1.1.3_x64-setup.exe
 ```
 
 ### The reference design and the parity check
@@ -183,10 +189,10 @@ python tools/record/compare.py tools/record/scenes/modal.txt   # writes web | na
 The native side runs as `switchboard --dev-record <scene> <out-dir>`, which renders offscreen and never touches
 your audio devices, mouse or keyboard. The 24 scenes in `tools/record/scenes` (146 frames) cover every page, hover,
 press, toggle, drag and drop, menu, dialog, toast, tooltip, notice, empty state, scroll and the switch popup.
-Two numbers come out per frame: the share of pixels that differ by more than 24 levels (0.49% on average, most of
+Two numbers come out per frame: the share of pixels that differ by more than 24 levels (0.48% on average, most of
 it glyph anti-aliasing: DirectWrite and Skia rasterise text a little differently), and the same count after a
-1.2 px blur of both, which washes that out and leaves anything misplaced, mistimed or miscoloured (0.36% on
-average, median 0.33%, no frame above 1.4%). `--noise` renders the reference twice to show how much of a
+1.2 px blur of both, which washes that out and leaves anything misplaced, mistimed or miscoloured (0.34% on
+average, median 0.31%, no frame above 1.5%). `--noise` renders the reference twice to show how much of a
 difference is the browser's own jitter. Chromium starts a page change's view transition on its next rendering
 frame, a few milliseconds after the click depending on the run, so the comparison pins those animations to one
 frame after the click.
@@ -204,6 +210,9 @@ src/
   hotkeys.rs  RegisterHotKey on a dedicated message-loop thread, per-hotkey error reporting
   ctl.rs      Controller: config + device state, auto-switch, hotkey actions, OSD, UI state
   tray.rs     Tray icon (rendered from SVG to match the taskbar theme) and menu
+  wheel.rs    Scroll-over-the-tray-icon volume (a mouse hook installed only while the pointer is on the icon)
+  uiproc.rs   Starting, showing and supervising the window's process
+  ipc.rs      The pipe protocol between the tray process and the window's process
   win.rs      Win32 windows: the borderless main window, the non-activating OSD, the message loop
   osd.rs      The switch popup's drawing and timeline
   config.rs   Settings, atomic saves, Audio Switcher import
@@ -213,6 +222,7 @@ src/
     ui.rs     Retained element tree on taffy: hover, press, focus, scrolling, transitions, FLIP moves
     anim.rs   Tweens, CSS cubic-béziers, springs and keyframes
     app.rs, pages*.rs, logic.rs   The app itself: state, every page, menus, the hotkey editor
+    compact.rs                    The compact quick-switch window
   record.rs   Offscreen scene player used by the parity check
 ui/           The 1.0 HTML/CSS/JS interface, kept as the design reference
 installer/    NSIS script and artwork
