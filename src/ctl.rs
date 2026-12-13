@@ -3,19 +3,18 @@
 
 use crate::audio::{self, AudioEvent, AudioHandle, Device, Flow, Roles};
 use crate::config::{self, Action, Config, DeviceRef, Hotkey, Loaded, RoleSel, Settings};
+use crate::gui::app::{Backend, Call, HkInfo, Snap};
+use crate::host::{Host, HostCmd};
 use crate::hotkeys::{self, Binding, HotkeyHandle};
 use crate::resolve::{apply_order, heal, resolve};
-use crate::{logf, sys, tray, ui};
-use crossbeam_channel::{select, unbounded, Receiver};
+use crate::{logf, sys, tray};
+use crossbeam_channel::{select, unbounded, Receiver, Sender};
 use parking_lot::Mutex;
-use serde::Serialize;
-use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Osd {
     pub icon: String,
     pub title: String,
@@ -29,8 +28,6 @@ pub struct St {
     pub hk_err: HashMap<u32, String>,
     pub suspended: bool,
     pub notice: Option<String>,
-    pub osd: Option<Osd>,
-    pub osd_gen: u64,
     prev_active: HashSet<String>,
     prev_default: HashMap<Flow, Option<String>>,
     seen_first: bool,
@@ -38,13 +35,11 @@ pub struct St {
 }
 
 pub struct Ctl {
-    pub app: AppHandle,
+    pub host: Host,
     pub audio: AudioHandle,
     hk: HotkeyHandle,
     pub st: Mutex<St>,
-    pub mica: bool,
     pub accent: String,
-    tray_key: Mutex<String>,
     /// Serialises hotkey/tray actions so two quick presses can't race each other.
     act: Mutex<()>,
 }
@@ -53,7 +48,8 @@ fn roles(r: RoleSel) -> Roles {
     Roles { default: r != RoleSel::Comms, comms: r != RoleSel::Default }
 }
 
-pub fn start(app: &AppHandle, autostart: bool) -> Result<(), Box<dyn std::error::Error>> {
+/// Start the controller. Returns it and whether the window should open now.
+pub fn start(host: Host, autostart: bool) -> Result<(Arc<Ctl>, bool), Box<dyn std::error::Error>> {
     let (aev_tx, aev_rx) = unbounded();
     let audio = audio::spawn(aev_tx);
     let (hk_tx, hk_rx) = unbounded();
@@ -84,14 +80,10 @@ pub fn start(app: &AppHandle, autostart: bool) -> Result<(), Box<dyn std::error:
     let show = !autostart || cfg.settings.show_on_login;
 
     let ctl = Arc::new(Ctl {
-        app: app.clone(),
+        host,
         audio,
         hk,
-        // Mica through a transparent borderless WebView is unreliable (renders see-through
-        // on some builds), so the UI paints its own surface.
-        mica: false,
         accent: sys::accent_color(),
-        tray_key: Mutex::new(String::new()),
         act: Mutex::new(()),
         st: Mutex::new(St {
             cfg,
@@ -99,24 +91,17 @@ pub fn start(app: &AppHandle, autostart: bool) -> Result<(), Box<dyn std::error:
             hk_err: HashMap::new(),
             suspended: false,
             notice,
-            osd: None,
-            osd_gen: 0,
             prev_active: HashSet::new(),
             prev_default: HashMap::new(),
             seen_first: false,
             light: sys::light_taskbar(),
         }),
     });
-    app.manage(ctl.clone());
-    tray::create(app)?;
     ctl.apply_hotkeys();
 
     let c = ctl.clone();
     std::thread::Builder::new().name("controller".into()).spawn(move || c.event_loop(aev_rx, hk_rx))?;
-    if show {
-        ui::show_main(app);
-    }
-    Ok(())
+    Ok((ctl, show))
 }
 
 impl Ctl {
@@ -125,7 +110,7 @@ impl Ctl {
             select! {
                 recv(audio_rx) -> ev => match ev {
                     Ok(AudioEvent::Devices(d)) => self.on_devices(d),
-                    Ok(AudioEvent::Levels(l)) => { let _ = self.app.emit_to("main", "levels", l); }
+                    Ok(AudioEvent::Levels(l)) => self.host.send(HostCmd::Levels(l)),
                     Err(_) => break,
                 },
                 recv(hk_rx) -> id => match id {
@@ -211,49 +196,43 @@ impl Ctl {
         self.st.lock().devs.iter().find(|d| d.id == id).map(|d| d.form.to_string()).unwrap_or_else(|| "speakers".into())
     }
 
-    /// Never call tray APIs with the state lock held: they wait on the main thread,
-    /// which may itself be waiting on the state lock (window events).
+    /// The tray lives on the UI thread; send it a snapshot.
     pub fn refresh_tray(&self) {
         let (cfg, devs) = {
             let st = self.st.lock();
             (st.cfg.clone(), st.devs.clone())
         };
-        tray::update(&self.app, &cfg, &devs, &mut self.tray_key.lock());
+        self.host.send(HostCmd::Tray(Box::new((cfg, devs))));
     }
 
     pub fn emit_state(&self) {
-        let _ = self.app.emit_to("main", "state", self.ui_state());
+        self.host.send(HostCmd::State(Box::new(self.snap())));
     }
 
-    pub fn ui_state(&self) -> Value {
+    pub fn snap(&self) -> Snap {
         let st = self.st.lock();
-        let hotkeys: Vec<Value> = st
+        let hotkeys = st
             .cfg
             .hotkeys
             .iter()
-            .map(|h| {
-                let target = match &h.action {
-                    Action::Switch { device, .. } => resolve(device, &st.devs).map(|d| d.name.clone()),
-                    _ => None,
-                };
-                json!({
-                    "id": h.id,
-                    "error": if st.suspended { None } else { st.hk_err.get(&h.id).cloned() },
-                    "connected": match &h.action { Action::Switch { .. } => target.is_some(), _ => true },
-                    "target": target,
-                })
+            .map(|h| HkInfo {
+                id: h.id,
+                error: if st.suspended { None } else { st.hk_err.get(&h.id).cloned() },
+                connected: match &h.action {
+                    Action::Switch { device, .. } => resolve(device, &st.devs).is_some(),
+                    _ => true,
+                },
             })
             .collect();
-        json!({
-            "devices": st.devs,
-            "config": st.cfg,
-            "hotkeys": hotkeys,
-            "notice": st.notice,
-            "mica": self.mica,
-            "accent": self.accent,
-            "version": env!("CARGO_PKG_VERSION"),
-            "configPath": config::path().display().to_string(),
-        })
+        Snap {
+            devices: st.devs.clone(),
+            cfg: st.cfg.clone(),
+            hotkeys,
+            notice: st.notice.clone(),
+            accent: self.accent.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            config_path: config::path().display().to_string(),
+        }
     }
 
     // ------------------------------------------------------------ hotkeys
@@ -414,7 +393,10 @@ impl Ctl {
     }
 
     pub fn osd(self: &Arc<Self>, o: Osd) {
-        ui::show_osd(self, o);
+        let enabled = self.st.lock().cfg.settings.osd;
+        if enabled && !sys::fullscreen_app_running() {
+            self.host.send(HostCmd::Osd(o));
+        }
     }
 
     fn osd_async(self: &Arc<Self>, o: Osd) {
@@ -430,20 +412,13 @@ impl Ctl {
     // ------------------------------------------------------------ mutations from the UI
 
     pub fn save_settings(&self, s: Settings) {
-        let theme_changed;
         {
             let mut st = self.st.lock();
-            theme_changed = st.cfg.settings.theme != s.theme;
             if st.cfg.settings.start_with_windows != s.start_with_windows {
                 sys::sync_autostart(s.start_with_windows);
             }
             st.cfg.settings = s;
             config::save(&st.cfg);
-        }
-        if theme_changed {
-            if let Some(w) = self.app.get_webview_window("main") {
-                let _ = w.set_theme(ui::theme_of(&self.st.lock().cfg.settings.theme));
-            }
         }
         self.refresh_tray();
         self.emit_state();
@@ -556,5 +531,109 @@ fn subtitle(flow: Flow, r: Roles) -> String {
         (true, true) => format!("Default {what} + communications"),
         (true, false) => format!("Default {what}"),
         _ => format!("Communications {what}"),
+    }
+}
+
+// ------------------------------------------------------------ the UI's backend
+
+/// Runs the window's calls in order on one worker thread and posts each result back.
+pub struct RealBackend {
+    tx: Sender<(u64, Call)>,
+}
+
+impl RealBackend {
+    pub fn new(ctl: Arc<Ctl>) -> RealBackend {
+        let (tx, rx) = unbounded::<(u64, Call)>();
+        let c = ctl.clone();
+        let _ = std::thread::Builder::new().name("ui-calls".into()).spawn(move || {
+            for (ticket, call) in rx {
+                let r = c.ui_call(call);
+                c.host.send(HostCmd::Result(ticket, r));
+            }
+        });
+        RealBackend { tx }
+    }
+}
+
+impl Backend for RealBackend {
+    fn call(&self, ticket: u64, c: Call) {
+        let _ = self.tx.send((ticket, c));
+    }
+}
+
+impl Ctl {
+    fn ui_call(self: &Arc<Self>, c: Call) -> Result<u32, String> {
+        match c {
+            Call::SetDefault { id, roles: r } => {
+                let r = match r {
+                    Some(x) => roles(x),
+                    None => self.default_roles(),
+                };
+                let res = self.audio.set_default(&id, r);
+                if res.is_err() {
+                    self.audio.rescan();
+                }
+                res.map(|_| 0)
+            }
+            Call::SetVolume { id, volume } => self.audio.set_volume(&id, volume).map(|_| 0),
+            Call::SetMute { id, muted } => self.audio.set_mute(&id, muted).map(|_| 0),
+            Call::SetEnabled { id, enabled } => self.audio.set_enabled(&id, enabled).map(|_| 0),
+            Call::SaveSettings(s) => {
+                self.save_settings(s);
+                Ok(0)
+            }
+            Call::SaveHotkey(h) => {
+                if h.vk == 0 {
+                    return Err("Press a key for the shortcut".into());
+                }
+                Ok(self.save_hotkey(h))
+            }
+            Call::DeleteHotkey(id) => {
+                self.delete_hotkey(id);
+                Ok(0)
+            }
+            Call::SuspendHotkeys(on) => {
+                self.suspend_hotkeys(on);
+                Ok(0)
+            }
+            Call::TestHotkey(h) => {
+                let me = self.clone();
+                std::thread::spawn(move || me.run_action(h.action));
+                Ok(0)
+            }
+            Call::ReorderHotkeys(ids) => {
+                self.reorder_hotkeys(ids);
+                Ok(0)
+            }
+            Call::SetDeviceOrder { flow, ids } => {
+                self.set_device_order(flow, ids);
+                Ok(0)
+            }
+            Call::ToggleFavourite(id) => {
+                self.toggle_favourite(&id);
+                Ok(0)
+            }
+            Call::SetPriority { flow, enabled, devices } => {
+                let me = self.clone();
+                std::thread::spawn(move || me.set_priority(flow, enabled, devices));
+                Ok(0)
+            }
+            Call::DismissNotice => {
+                self.dismiss_notice();
+                Ok(0)
+            }
+            Call::OpenSoundPanel(rec) => {
+                sys::open_sound_panel(rec);
+                Ok(0)
+            }
+            Call::OpenDataFolder => {
+                sys::open_folder(&crate::log::data_dir());
+                Ok(0)
+            }
+            Call::Quit => {
+                self.host.send(HostCmd::Exit);
+                Ok(0)
+            }
+        }
     }
 }

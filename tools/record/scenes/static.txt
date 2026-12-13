@@ -1,0 +1,18 @@
+// Settled pages, dark theme.
+page playback
+start
+move 900 620
+wait 2
+shot playback
+key ctrl+2
+wait 1.5
+shot recording
+key ctrl+3
+wait 1.5
+shot hotkeys
+key ctrl+4
+wait 1.5
+shot auto
+key ctrl+5
+wait 1.5
+shot settings

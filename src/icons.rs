@@ -1,7 +1,5 @@
 //! Line glyphs (24x24, stroke) shared in spirit with ui/app.js, rendered for the tray.
 
-use tauri::image::Image;
-
 pub fn glyph(form: &str) -> &'static str {
     match form {
         "headphones" => {
@@ -28,7 +26,8 @@ pub fn glyph(form: &str) -> &'static str {
     }
 }
 
-pub fn render(form: &str, color: &str, size: u32) -> Option<Image<'static>> {
+/// Straight-alpha RGBA pixels, `size`×`size`.
+pub fn render(form: &str, color: &str, size: u32) -> Option<Vec<u8>> {
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="{size}" height="{size}" fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
         glyph(form)
@@ -41,7 +40,7 @@ pub fn render(form: &str, color: &str, size: u32) -> Option<Image<'static>> {
         let c = p.demultiply();
         rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
     }
-    Some(Image::new_owned(rgba, size, size))
+    Some(rgba)
 }
 
 /// Small-icon size for the current DPI (16 at 100%, 24 at 150%, 32 at 200%).

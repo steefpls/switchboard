@@ -1,0 +1,16 @@
+// Tooltip, notice banner, hotkey drag reorder
+notice Windows audio service restarted — devices were reconnected.
+page playback
+start
+move 900 600
+wait 0.2
+shot notice_200
+wait 1.3
+shot notice_1500
+move 506 180
+wait 0.3
+shot tip_300
+wait 0.5
+shot tip_800
+wait 0.6
+shot tip_1400

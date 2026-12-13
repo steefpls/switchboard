@@ -1,0 +1,11 @@
+// App entrance + staggered card rise
+page playback
+start
+wait 0.05
+shot in_050
+wait 0.1
+shot in_150
+wait 0.15
+shot in_300
+wait 0.25
+shot in_550

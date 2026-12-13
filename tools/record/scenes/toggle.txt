@@ -1,0 +1,25 @@
+// Settings switch, hotkey enable switch, hotkey delete
+page settings
+start
+move 600 600
+wait 1.5
+click 873 177
+wait 0.06
+shot sw_060
+wait 0.15
+shot sw_210
+wait 0.5
+shot sw_710
+key ctrl+3
+wait 1.2
+click 801 195
+wait 0.08
+shot hksw_080
+wait 0.5
+click 882 195
+wait 0.06
+shot del_060
+wait 0.15
+shot del_210
+wait 0.4
+shot del_610

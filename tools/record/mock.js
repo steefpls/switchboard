@@ -45,7 +45,7 @@
   const listeners = new Map();
   const emit = (name, payload) => (listeners.get(name) || []).forEach((cb) => cb({ event: name, payload }));
   const state = () => JSON.parse(JSON.stringify({
-    devices, config: cfg, notice: null, mica: false, accent: '#7c6cff', version: '1.0.0',
+    devices, config: cfg, notice: window.__notice || null, mica: false, accent: '#7c6cff', version: '1.0.0',
     configPath: 'C:\\Users\\you\\AppData\\Roaming\\Switchboard\\config.json',
     hotkeys: cfg.hotkeys.map((h) => {
       const t = h.action.type === 'switch' ? devices.find((d) => d.id === h.action.device.id && d.state === 'active') : null;

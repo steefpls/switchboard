@@ -1,0 +1,27 @@
+// Hotkey editor: recorder listen, key capture, type switch (collapse), roles seg
+page hotkeys
+start
+move 900 600
+wait 1.5
+click 850 128
+wait 0.7
+click 469 132
+wait 0.1
+shot listen_100
+wait 0.5
+shot listen_600
+key ctrl+alt+k
+wait 0.1
+shot keys_100
+wait 0.4
+shot keys_500
+click 389 257
+wait 0.1
+shot seg_100
+wait 0.2
+shot seg_300
+wait 0.5
+shot seg_800
+click 368 530
+wait 0.15
+shot roles_150

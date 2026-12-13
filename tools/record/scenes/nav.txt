@@ -1,0 +1,14 @@
+// Page change: view transition + nav indicator
+page playback
+start
+move 900 600
+wait 1.5
+click 100 149
+wait 0.05
+shot nav_050
+wait 0.1
+shot nav_150
+wait 0.15
+shot nav_300
+wait 0.4
+shot nav_700

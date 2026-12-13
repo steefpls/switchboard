@@ -1,0 +1,17 @@
+// Favourite star toggle, mute swap
+page playback
+start
+move 900 600
+wait 1.5
+click 846 180
+wait 0.06
+shot star_060
+wait 0.14
+shot star_200
+wait 0.4
+shot star_600
+click 271 255
+wait 0.06
+shot mute_060
+wait 0.2
+shot mute_260

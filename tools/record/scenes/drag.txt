@@ -1,0 +1,24 @@
+// Hotkey row drag reorder
+page hotkeys
+start
+move 900 600
+wait 1.5
+move 253 195
+wait 0.3
+shot grip_hover
+down 253 195
+wait 0.1
+shot grab_100
+move 253 230
+wait 0.05
+move 253 265
+wait 0.15
+shot drag_mid
+move 253 300
+wait 0.3
+shot drag_far
+up 253 300
+wait 0.1
+shot drop_100
+wait 0.4
+shot drop_500

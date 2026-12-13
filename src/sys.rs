@@ -40,6 +40,11 @@ pub fn light_taskbar() -> bool {
     personalize("SystemUsesLightTheme") == Some(1)
 }
 
+/// App theme ("Choose your app mode") decides the System theme setting.
+pub fn apps_light() -> bool {
+    personalize("AppsUseLightTheme") == Some(1)
+}
+
 pub const BRAND_ACCENT: &str = "#7c6cff";
 
 /// Windows accent colour as #rrggbb (DWM stores it as 0xAABBGGRR). A grey or
@@ -83,23 +88,5 @@ pub fn fullscreen_app_running() -> bool {
     match unsafe { SHQueryUserNotificationState() } {
         Ok(s) => s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE,
         Err(_) => false,
-    }
-}
-
-/// Show a window without stealing focus from whatever the user is doing,
-/// and keep it out of Alt+Tab. (Click-through is set via Tauri's ignore_cursor_events.)
-pub fn show_passive(hwnd: isize) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::*;
-    unsafe {
-        let h = HWND(hwnd as *mut _);
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-        let want = ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
-        if ex != want {
-            SetWindowLongPtrW(h, GWL_EXSTYLE, want);
-        }
-        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-        let _ =
-            SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     }
 }

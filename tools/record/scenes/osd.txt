@@ -1,0 +1,17 @@
+// OSD popup: in, ring, slide, drain, out
+size 420 120
+osd 0 headphones Headphones | Scarlett 2i2 USB
+wait 0.03
+shot in_030
+wait 0.07
+shot in_100
+wait 0.1
+shot in_200
+wait 0.2
+shot in_400
+wait 0.6
+shot full_1000
+wait 0.6
+shot out_1600
+wait 0.12
+shot out_1720

@@ -1,0 +1,17 @@
+// Show disabled / unplugged devices chips
+page playback
+start
+move 900 600
+wait 1.5
+click 750 110
+wait 0.1
+shot dis_100
+wait 0.25
+shot dis_350
+wait 0.6
+shot dis_950
+click 750 110
+wait 0.1
+shot undis_100
+wait 0.6
+shot undis_700

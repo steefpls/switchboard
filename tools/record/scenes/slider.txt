@@ -1,0 +1,19 @@
+// Volume slider hover / drag
+page playback
+start
+move 900 600
+wait 1.5
+move 400 255
+wait 0.1
+shot hov_100
+wait 0.3
+shot hov_400
+down 435 255
+wait 0.1
+shot down_100
+move 340 255
+wait 0.1
+shot drag_100
+up 340 255
+wait 0.3
+shot up_300

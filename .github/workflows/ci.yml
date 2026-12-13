@@ -27,15 +27,18 @@ jobs:
       - name: Clippy
         run: cargo clippy --release -- -D warnings
 
-      - name: Build app and installer
-        run: npx --yes @tauri-apps/cli@2 build
+      - name: Build
+        run: cargo build --release
 
-      - name: Package
+      - name: Package (portable exe + NSIS installer)
         shell: pwsh
         run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/switchboard.exe dist/Switchboard.exe
-          Copy-Item target/release/bundle/nsis/*-setup.exe dist/
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /V2 "/DVERSION=$v" "/DEXE=$PWD\target\release\switchboard.exe" "/DOUT=$PWD\dist\Switchboard_${v}_x64-setup.exe" installer\switchboard.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist
 
       - uses: actions/upload-artifact@v4
         with:

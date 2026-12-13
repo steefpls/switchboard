@@ -1,0 +1,20 @@
+// Device "more" menu open/close
+page playback
+start
+move 900 600
+wait 1.5
+click 540 180
+wait 0.03
+shot open_030
+wait 0.07
+shot open_100
+wait 0.2
+shot open_300
+move 600 220
+wait 0.15
+shot item_hover
+key escape
+wait 0.05
+shot close_050
+wait 0.1
+shot close_150
