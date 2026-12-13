@@ -243,6 +243,7 @@ impl Shell {
     // -------------------------------------------------------------- main window
 
     fn show_main(&mut self) {
+        crate::log::trace("show requested");
         if let Some(m) = &self.main {
             unsafe {
                 if IsIconic(m.hwnd).as_bool() {
@@ -420,6 +421,7 @@ impl Shell {
             return;
         }
         if !m.shown {
+            crate::log::trace("first frame presented");
             if m.drv.app.app_t0.is_some_and(|a| t >= a - 0.001) {
                 m.shown = true;
                 unsafe {

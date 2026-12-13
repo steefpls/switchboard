@@ -39,6 +39,16 @@ macro_rules! logf {
     ($($t:tt)*) => { $crate::log::write(&format!($($t)*)) };
 }
 
+/// Timing marks for measuring how fast the window opens; only written when
+/// `SWITCHBOARD_TRACE` is set.
+pub fn trace(msg: &str) {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("SWITCHBOARD_TRACE").is_some()) {
+        write(&format!("trace {msg}"));
+    }
+}
+
 pub fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
