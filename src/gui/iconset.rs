@@ -82,6 +82,7 @@ pub fn svg(name: &str) -> Option<&'static str> {
         "grip" => {
             r#"<circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/>"#
         }
+        "expand" => r#"<path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/>"#,
         "wmin" => r#"<path d="M4 12h16"/>"#,
         "wclose" => r#"<path d="M5 5l14 14M19 5 5 19"/>"#,
         "logo_lines" => r#"<path d="M7.5 6v12M12 6v12M16.5 6v12"/>"#,

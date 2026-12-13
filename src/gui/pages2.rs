@@ -44,6 +44,22 @@ pub const SETTINGS: &[(&str, &[SetDef])] = &[
                 seg: &[("window", "Opens window"), ("cycle", "Next output")],
                 dep: None,
             },
+            SetDef {
+                k: "tray_middle_click",
+                icon: "cycle",
+                t: "Middle-click the tray icon to switch output",
+                d: "Steps through your favourite outputs, like the cycle hotkey.",
+                seg: &[],
+                dep: None,
+            },
+            SetDef {
+                k: "tray_scroll_volume",
+                icon: "speakers",
+                t: "Scroll over the tray icon to change volume",
+                d: "Adjusts the default output in 2% steps. Only while the pointer is over the icon.",
+                seg: &[],
+                dep: None,
+            },
         ],
     ),
     (
@@ -69,14 +85,24 @@ pub const SETTINGS: &[(&str, &[SetDef])] = &[
     ),
     (
         "Appearance",
-        &[SetDef {
-            k: "theme",
-            icon: "palette",
-            t: "Theme",
-            d: "Accent colour follows Windows.",
-            seg: &[("system", "System"), ("dark", "Dark"), ("light", "Light")],
-            dep: None,
-        }],
+        &[
+            SetDef {
+                k: "theme",
+                icon: "palette",
+                t: "Theme",
+                d: "Accent colour follows Windows.",
+                seg: &[("system", "System"), ("dark", "Dark"), ("light", "Light")],
+                dep: None,
+            },
+            SetDef {
+                k: "window_mode",
+                icon: "window",
+                t: "Window",
+                d: "Compact is a narrow list for switching devices quickly.",
+                seg: &[("full", "Full"), ("compact", "Compact")],
+                dep: None,
+            },
+        ],
     ),
 ];
 
@@ -95,6 +121,8 @@ pub fn setting_bool(s: &crate::config::Settings, k: &str) -> bool {
         "show_on_login" => s.show_on_login,
         "close_to_tray" => s.close_to_tray,
         "dual_switch" => s.dual_switch,
+        "tray_middle_click" => s.tray_middle_click,
+        "tray_scroll_volume" => s.tray_scroll_volume,
         "osd" => s.osd,
         "show_disabled" => s.show_disabled,
         "show_unplugged" => s.show_unplugged,
@@ -107,6 +135,8 @@ pub fn setting_set_bool(s: &mut crate::config::Settings, k: &str, v: bool) {
         "show_on_login" => s.show_on_login = v,
         "close_to_tray" => s.close_to_tray = v,
         "dual_switch" => s.dual_switch = v,
+        "tray_middle_click" => s.tray_middle_click = v,
+        "tray_scroll_volume" => s.tray_scroll_volume = v,
         "osd" => s.osd = v,
         "show_disabled" => s.show_disabled = v,
         "show_unplugged" => s.show_unplugged = v,
@@ -118,6 +148,7 @@ pub fn setting_str(s: &crate::config::Settings, k: &str) -> String {
         "tray_click" => s.tray_click.clone(),
         "osd_position" => s.osd_position.clone(),
         "theme" => s.theme.clone(),
+        "window_mode" => s.window_mode.clone(),
         _ => String::new(),
     }
 }
@@ -126,6 +157,7 @@ pub fn setting_set_str(s: &mut crate::config::Settings, k: &str, v: &str) {
         "tray_click" => s.tray_click = v.into(),
         "osd_position" => s.osd_position = v.into(),
         "theme" => s.theme = v.into(),
+        "window_mode" => s.window_mode = v.into(),
         _ => {}
     }
 }
@@ -821,7 +853,7 @@ impl App {
             ty,
             |v| Msg::EdSeg("type", v),
         );
-        let f2 = El::new().col().mb(14.0).child(label("Do this")).child(type_seg);
+        let f2 = El::new().col().mb(14.0).child(label("Do this")).child(type_seg.self_align(tf::AlignSelf::START));
 
         // ---- device picker
         let mut pk = Vec::new();
@@ -976,14 +1008,14 @@ impl App {
             El::new()
                 .col()
                 .child(label("Which devices"))
-                .child(flow_seg)
+                .child(flow_seg.self_align(tf::AlignSelf::START))
                 .child(El::text(flow_hint, wrapped(body(12.0)), th.text3).mt(7.0)),
         );
         let c3 = self.collapse(
             ui,
             hid(("col-roles", live)),
             ty == "switch" || ty == "cycle",
-            El::new().col().child(label("Make it the")).child(roles_seg),
+            El::new().col().child(label("Make it the")).child(roles_seg.self_align(tf::AlignSelf::START)),
         );
 
         let test = btn(ui, hid(("hk-test", live)), Btn::Ghost, false, Some("play"), "Test", false, Msg::EdTest)

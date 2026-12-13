@@ -295,7 +295,6 @@ pub fn seg<M: Clone + 'static>(
         .radius(9.0)
         .bg(th.surface)
         .ring(th.border, 1.0)
-        .self_align(taffy::AlignSelf::START)
         .shrink(0.0)
         .paint(move |p, r| {
             let rr = RRect::new(Rect::new(tx, 3.0, iw, r.h - 6.0), 6.0);

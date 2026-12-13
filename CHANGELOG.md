@@ -5,6 +5,19 @@
 - The window runs in its own process (`switchboard.exe --ui`, started by the tray process over anonymous pipes).
   The tray process never loads the window's graphics, and closing the window returns all of its memory to Windows
 
+Less memory, smaller exe.
+
+- Closing the window gives everything back: the graphics device, swapchain, bitmap pools, DirectWrite and the
+  icon hit-test geometry are released, the heap is compacted and the working set trimmed. The process
+  settles at ~1.5 MB private working set (was ~5 MB) and ~5 MB committed (was ~8 MB)
+- The app opts into the Windows segment heap, which returns freed pages to the OS much better
+- The switch popup releases its graphics 4 s after it hides (was 60 s)
+- An open window that has drawn nothing for 2 s hands back its bitmap pools and Direct2D caches
+- Layer, backdrop and isolation bitmap pools are capped; frames that need more use temporary bitmaps
+- Frames without backdrop blur draw straight into the swapchain buffer (no window-sized copy); the swapchain
+  uses flip-discard
+- Built with `opt-level = "s"`: the exe is 18% smaller with no measurable change in frame time
+
 ## 1.1.2 — 2026-12-13
 
 The last pixels of difference from 1.0.

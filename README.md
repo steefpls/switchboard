@@ -46,6 +46,8 @@ Hotkeys, favourites and priorities survive replugging, new ports, driver updates
 - **Tray icon** that shows the current output (and when it's muted), with a one-click switching menu.
 - **Drag to reorder.** Grab the ⠿ handle to arrange device cards, hotkeys and auto-switch priorities. The order
   carries over to the tray menu and to cycling. Arrow keys work on the handle too.
+- **Compact window.** Settings → Window → Compact swaps the sidebar and pages for a narrow quick-switch list: Output and
+  Input, one row per device with its volume and mute. Each mode remembers its own position.
 - **Favourites**, enabling and disabling devices, and a shortcut to the classic Sound panel.
 - **Imports your Audio Switcher hotkeys** on first run.
 - Dark and light themes that follow Windows, with your accent colour. Animations respect *Reduce motion*.

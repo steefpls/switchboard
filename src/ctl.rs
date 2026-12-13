@@ -21,6 +21,8 @@ pub struct Osd {
     pub title: String,
     pub subtitle: String,
     pub warn: bool,
+    /// Volume 0..=1: draws the level bar and percentage in place of the subtitle.
+    pub level: Option<f32>,
 }
 
 pub struct St {
@@ -57,7 +59,7 @@ pub fn start(host: Host, autostart: bool) -> Result<(Arc<Ctl>, bool), Box<dyn st
     let hk = hotkeys::spawn(hk_tx);
 
     let (cfg, notice) = match config::load() {
-        Loaded::Ok(c) => (c, None),
+        Loaded::Ok(c) => (*c, None),
         Loaded::Corrupt(p) => (
             Config::default(),
             Some(format!(
@@ -185,6 +187,7 @@ impl Ctl {
                     title: name,
                     subtitle: format!("Auto-switched {}", if flow == Flow::Playback { "output" } else { "input" }),
                     warn: false,
+                    level: None,
                 }),
                 Err(e) => logf!("auto-switch failed: {e}"),
             }
@@ -303,10 +306,15 @@ impl Ctl {
                     title: if muted { "Muted".into() } else { "Unmuted".into() },
                     subtitle: name,
                     warn: muted,
+                    level: None,
                 }),
-                Err(e) => {
-                    self.osd(Osd { icon: "none".into(), title: "Can't toggle mute".into(), subtitle: e, warn: true })
-                }
+                Err(e) => self.osd(Osd {
+                    icon: "none".into(),
+                    title: "Can't toggle mute".into(),
+                    subtitle: e,
+                    warn: true,
+                    level: None,
+                }),
             },
             None => {}
         }
@@ -336,6 +344,7 @@ impl Ctl {
                             title: name,
                             subtitle: subtitle(r.flow, roles),
                             warn: false,
+                            level: None,
                         });
                     }
                     return;
@@ -354,6 +363,7 @@ impl Ctl {
                             title: r.name.clone(),
                             subtitle: "Not connected".into(),
                             warn: true,
+                            level: None,
                         });
                     }
                     self.refresh_tray();
@@ -391,9 +401,25 @@ impl Ctl {
                 title: "No devices to cycle".into(),
                 subtitle: String::new(),
                 warn: true,
+                level: None,
             }),
             None => {}
         }
+    }
+
+    /// Wheel over the tray icon: move the default output's volume by `delta` (a fraction
+    /// of full scale) and show the new level. Mute is left as it is, as in Windows' own
+    /// endpoint-volume API; the popup shows the muted icon so it is not a silent surprise.
+    pub fn step_volume(self: &Arc<Self>, delta: f32) -> Result<(), String> {
+        let v = self.audio.step_volume(Flow::Playback, delta).inspect_err(|_| self.audio.rescan())?;
+        self.osd(Osd {
+            icon: if v.muted { "muted".into() } else { self.form_of(&v.id) },
+            title: v.name,
+            subtitle: String::new(),
+            warn: v.muted,
+            level: Some(v.level),
+        });
+        Ok(())
     }
 
     pub fn osd(self: &Arc<Self>, o: Osd) {
@@ -416,6 +442,16 @@ impl Ctl {
     }
 
     // ------------------------------------------------------------ mutations from the UI
+
+    /// Remember where the window was left in a mode.
+    pub fn save_window(&self, compact: bool, g: config::Geom) {
+        let mut st = self.st.lock();
+        let slot = if compact { &mut st.cfg.window.compact } else { &mut st.cfg.window.full };
+        if *slot != Some(g) {
+            *slot = Some(g);
+            config::save(&st.cfg);
+        }
+    }
 
     pub fn save_settings(&self, s: Settings) {
         {

@@ -256,7 +256,9 @@ h2 { font: 600 18px var(--font-d); margin: 0; }
   background: var(--accent-faint); box-shadow: inset 0 0 0 1px var(--accent-soft);
   animation: drop .5s var(--spring-soft) both;
 }
-.notice svg { width: 18px; height: 18px; color: var(--accent-strong); flex: none; }
+/* the info icon only: `.notice svg` also matched the dismiss button's icon, painting it accent
+   over the button's own colour and hover */
+.notice > svg { width: 18px; height: 18px; color: var(--accent-strong); flex: none; }
 .notice p { margin: 0; flex: 1; }
 .notice.leaving { animation: lift .25s var(--in) forwards; }
 @keyframes drop { from { opacity: 0; transform: translateY(-12px); } }

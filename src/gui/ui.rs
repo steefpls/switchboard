@@ -852,6 +852,8 @@ pub struct Ui<M> {
     hover: Vec<Id>,
     pressed: Vec<Id>,
     press_barrier_at: usize,
+    /// a right-button release clears `:active` on Chromium's next update, not at once
+    release_at: Option<f64>,
     pub mouse: Option<(f32, f32)>,
     pub buttons: u8,
     scrolls: HashMap<Id, ScrollSt>,
@@ -901,6 +903,7 @@ impl<M: Clone + 'static> Ui<M> {
             hover: Vec::new(),
             pressed: Vec::new(),
             press_barrier_at: usize::MAX,
+            release_at: None,
             mouse: None,
             buttons: 0,
             scrolls: HashMap::new(),
@@ -924,6 +927,10 @@ impl<M: Clone + 'static> Ui<M> {
 
     // ---------------------------------------------------------------- queries for the builder
 
+    /// When a deferred `:active` release is due (needs a frame then).
+    pub fn release_due(&self) -> Option<f64> {
+        self.release_at
+    }
     pub fn hov(&self, id: Id) -> bool {
         self.hover.contains(&id)
     }
@@ -1032,6 +1039,38 @@ impl<M: Clone + 'static> Ui<M> {
     }
     /// Jump a transitioned value without animating (like setting `transition: none` first).
     #[allow(dead_code)]
+    /// Like [`Ui::f`], but a slot seen for the first time starts at `initial`: an element whose
+    /// first style is changed right after it is created, so that it transitions in.
+    pub fn f_from(&mut self, id: Id, slot: &'static str, initial: f32, target: f32, dur: f32, ease: Ease) -> f32 {
+        self.fd_from(id, slot, initial, target, dur, 0.0, ease)
+    }
+    /// [`Ui::f_from`] with a delay.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fd_from(
+        &mut self,
+        id: Id,
+        slot: &'static str,
+        initial: f32,
+        target: f32,
+        dur: f32,
+        delay: f32,
+        ease: Ease,
+    ) -> f32 {
+        if !self.f.contains_key(&(id, slot)) {
+            self.jump_f(id, slot, initial);
+        }
+        self.fd(id, slot, target, dur, delay, ease)
+    }
+    /// Seconds since `on` last became true (an animation that runs while a class is set),
+    /// or None while it is false.
+    pub fn held(&mut self, id: Id, slot: &'static str, on: bool) -> Option<f32> {
+        if !on {
+            self.trig.remove(&(id, slot));
+            return None;
+        }
+        let t = *self.trig.entry((id, slot)).or_insert(self.now);
+        Some((self.now - t) as f32)
+    }
     pub fn jump_f(&mut self, id: Id, slot: &'static str, v: f32) {
         let frame = self.frame;
         self.f.insert((id, slot), Slot { tw: Tween::settled(v), frame });
@@ -1241,12 +1280,16 @@ impl<M: Clone + 'static> Ui<M> {
             }
         }
         let chain = self.hit_chain(x, y);
-        if button == 0 {
+        if button == 0 || button == 2 {
+            // any button makes the chain `:active`
+            self.release_at = None;
             self.pressed = chain.iter().map(|i| self.hits[*i].id).collect();
             self.press_barrier_at = chain
                 .iter()
                 .position(|i| self.hits[*i].act.as_ref().is_some_and(|a| a.barrier))
                 .map_or(usize::MAX, |p| p + 1);
+        }
+        if button == 0 {
             // Focus moves to the closest focusable (mouse focus is not "visible").
             let f =
                 chain.iter().find(|i| self.hits[**i].act.as_ref().is_some_and(|a| a.focus)).map(|i| self.hits[*i].id);
@@ -1326,6 +1369,9 @@ impl<M: Clone + 'static> Ui<M> {
             self.pressed.clear();
             self.press_barrier_at = usize::MAX;
         }
+        if button == 2 && !self.pressed.is_empty() {
+            self.release_at = Some(self.now + 0.008);
+        }
         self.refresh_hover();
         self.busy = true;
     }
@@ -1394,6 +1440,15 @@ impl<M: Clone + 'static> Ui<M> {
 
     pub fn frame(&mut self, root: El<M>, overlay: impl FnOnce(&mut Ui<M>, &mut Pt)) -> Frame {
         self.frame += 1;
+        if let Some(t) = self.release_at {
+            if self.now >= t - 1e-9 {
+                self.release_at = None;
+                self.pressed.clear();
+                self.press_barrier_at = usize::MAX;
+            } else {
+                self.busy = true;
+            }
+        }
         self.busy = false;
         text::sweep();
         // Scroll animation (the curve `scroll_to` chose).

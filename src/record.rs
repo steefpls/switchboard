@@ -102,9 +102,12 @@ impl Mock {
                 osd: true,
                 osd_position: "bottom".into(),
                 tray_click: "window".into(),
+                tray_middle_click: true,
+                tray_scroll_volume: true,
                 show_disabled: false,
                 show_unplugged: false,
                 theme: "dark".into(),
+                window_mode: "full".into(),
             },
             hotkeys: vec![
                 Hotkey {
@@ -148,6 +151,7 @@ impl Mock {
                 enabled: false,
                 devices: vec![find("Microphone", "Scarlett 2i2 USB"), find("Headset Microphone", "Arctis Nova 7")],
             },
+            window: Default::default(),
         };
         Mock { devices, cfg, notice: None, accent: "#7c6cff".into(), push_at: None, results: Vec::new() }
     }
@@ -296,6 +300,11 @@ struct Run {
     page: String,
     reduced: bool,
     osd: Option<(crate::ctl::Osd, f64)>,
+    /// when the first state arrives after `start` (get_state resolves 8 ms later)
+    boot_at: Option<f64>,
+    was_compact: bool,
+    /// `SB_BENCH=1`: draw every stepped frame too and total (layout, draw) time and frames
+    bench: Option<(std::time::Duration, std::time::Duration, u32)>,
 }
 
 const STEP: f64 = 1.0 / 60.0;
@@ -305,16 +314,59 @@ impl Run {
         self.clock.get()
     }
 
+    /// What the window host does on a mode switch: a fixed-width window that fits its list
+    /// (compact), or the usual full-size one.
+    fn host_sync(&mut self) {
+        use crate::gui::compact::*;
+        let Some(d) = &mut self.drv else { return };
+        let compact = d.app.compact();
+        if compact {
+            self.w = COMPACT_W;
+            self.h = d.app.compact_height().clamp(COMPACT_MIN_H, COMPACT_MAX_H);
+        } else if self.was_compact {
+            self.w = 940.0;
+            self.h = 640.0;
+        }
+        self.was_compact = compact;
+        d.resize(self.w, self.h);
+    }
+
     /// Advance virtual time, delivering mock events and laying out a frame every 1/60 s.
     fn advance(&mut self, dt: f64) {
         let end = self.now() + dt;
         loop {
             // the last step absorbs float drift instead of leaving a near-zero extra frame
-            let t = if self.now() + STEP > end - 1e-6 { end } else { self.now() + STEP };
+            let mut t = if self.now() + STEP > end - 1e-6 { end } else { self.now() + STEP };
+            // the first state arrives between frames: step to it
+            if let Some(b) = self.boot_at.filter(|&b| b < t - 1e-9) {
+                t = b;
+            }
+            if let Some(r) =
+                self.drv.as_ref().and_then(|d| d.release_due()).filter(|&r| r > self.now() + 1e-9 && r < t - 1e-9)
+            {
+                t = r;
+            }
             self.clock.set(t);
+            if self.boot_at.is_some_and(|b| b <= t + 1e-9) {
+                self.boot_at = None;
+                let s = self.mock.borrow().snap();
+                if let Some(d) = &mut self.drv {
+                    d.state(t, s);
+                }
+            }
             self.deliver(t);
+            self.host_sync();
             if let Some(d) = &mut self.drv {
-                let _ = d.frame(t);
+                let t0 = std::time::Instant::now();
+                let f = d.frame(t);
+                if let Some(b) = &mut self.bench {
+                    let t1 = std::time::Instant::now();
+                    let (w, h) = ((self.w * self.scale).round() as u32, (self.h * self.scale).round() as u32);
+                    let _ = self.gfx.bench_draw(w, h, 96.0 * self.scale, &f.root, d.ui.th.bg);
+                    b.0 += t1 - t0;
+                    b.1 += t1.elapsed();
+                    b.2 += 1;
+                }
             }
             if t >= end - 1e-9 {
                 break;
@@ -345,6 +397,7 @@ impl Run {
     }
 
     fn shot(&mut self, name: &str) -> Result<(), String> {
+        self.host_sync();
         let t = self.now();
         let (w, h) = ((self.w * self.scale).round() as u32, (self.h * self.scale).round() as u32);
         let (root, clear) = if let Some((o, t0)) = &self.osd {
@@ -396,21 +449,35 @@ impl Run {
                 let mut app = App::new(be, &self.page);
                 app.sys_dark = true;
                 let mut d = Driver::new(app, self.w, self.h, self.reduced);
-                // get_state resolves after 8 ms, then the first render
+                // get_state resolves after 8 ms, then the first render; like the reference's
+                // clock, the scene's own time keeps running from here
                 d.frame(t);
                 self.drv = Some(d);
-                self.advance(0.008);
-                let s = self.mock.borrow().snap();
-                let now = self.now();
-                self.drv.as_mut().unwrap().state(now, s);
+                self.boot_at = Some(t + 0.008);
             }
             "osd" => {
                 // osd <warn 0|1> <icon> <title> | <subtitle>
                 let rest = a[3..].join(" ");
                 let (title, sub) =
                     rest.split_once('|').map(|(x, y)| (x.trim(), y.trim())).unwrap_or((rest.as_str(), ""));
-                let o =
-                    crate::ctl::Osd { icon: a[2].into(), title: title.into(), subtitle: sub.into(), warn: a[1] == "1" };
+                let o = crate::ctl::Osd {
+                    icon: a[2].into(),
+                    title: title.into(),
+                    subtitle: sub.into(),
+                    warn: a[1] == "1",
+                    level: None,
+                };
+                self.osd = Some((o, t));
+            }
+            "osdvol" => {
+                // osdvol <warn 0|1> <icon> <level 0..100> <title>
+                let o = crate::ctl::Osd {
+                    icon: a[2].into(),
+                    title: a[4..].join(" "),
+                    subtitle: String::new(),
+                    warn: a[1] == "1",
+                    level: Some(f(3)? / 100.0),
+                };
                 self.osd = Some((o, t));
             }
             "wait" => self.advance(f(1)? as f64),
@@ -444,7 +511,10 @@ impl Run {
             }
             "wheel" => {
                 let (x, y, n) = (f(1)?, f(2)?, f(3)?);
-                self.drv()?.wheel(t, x, y, n);
+                // the pointer moves there first, as compare.py's does
+                let d = self.drv()?;
+                d.pointer_move(t, x, y);
+                d.wheel(t, x, y, n);
             }
             "key" => {
                 let (vk, mods) = parse_key(a[1])?;
@@ -542,6 +612,9 @@ pub fn main(scene: &str, out: &str) -> Result<(), String> {
         page: String::new(),
         reduced: false,
         osd: None,
+        boot_at: None,
+        was_compact: false,
+        bench: std::env::var_os("SB_BENCH").map(|_| Default::default()),
     };
     for (i, line) in text.lines().enumerate() {
         let line = line.split("//").next().unwrap_or("").trim();
@@ -557,6 +630,10 @@ pub fn main(scene: &str, out: &str) -> Result<(), String> {
                 let _ = d.frame(t);
             }
         }
+    }
+    if let Some((layout, draw, n)) = r.bench {
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / n.max(1) as f64;
+        eprintln!("bench frames={n} layout={:.3} ms/frame draw={:.3} ms/frame", ms(layout), ms(draw));
     }
     Ok(())
 }

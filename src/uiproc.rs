@@ -61,6 +61,7 @@ pub fn open(ctl: &Arc<Ctl>, host: &Host) -> io::Result<Arc<Link>> {
             match read_frame::<_, ToCore>(&mut stdout) {
                 Ok(Some(ToCore::Call { ticket, call })) => backend.call(ticket, call),
                 Ok(Some(ToCore::Metering(on))) => c.audio.metering(on),
+                Ok(Some(ToCore::Window { compact, geom })) => c.save_window(compact, geom),
                 Ok(Some(ToCore::Quit)) => h.send(HostCmd::Exit),
                 Ok(Some(ToCore::ShowAck)) => l.ack_show(),
                 Ok(Some(ToCore::Closing)) => h.send(HostCmd::UiClosed(pid)),

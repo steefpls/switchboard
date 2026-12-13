@@ -68,9 +68,21 @@ pub struct Settings {
     pub osd: bool,
     pub osd_position: String,
     pub tray_click: String,
+    /// Middle-click on our tray icon cycles outputs.
+    pub tray_middle_click: bool,
+    /// Mouse wheel over our tray icon changes the default output's volume.
+    pub tray_scroll_volume: bool,
     pub show_disabled: bool,
     pub show_unplugged: bool,
     pub theme: String,
+    /// "full" (sidebar and pages) or "compact" (a narrow quick-switch list)
+    pub window_mode: String,
+}
+
+impl Settings {
+    pub fn compact(&self) -> bool {
+        self.window_mode == "compact"
+    }
 }
 
 impl Default for Settings {
@@ -83,11 +95,31 @@ impl Default for Settings {
             osd: true,
             osd_position: "bottom".into(),
             tray_click: "window".into(),
+            tray_middle_click: true,
+            tray_scroll_volume: true,
             show_disabled: false,
             show_unplugged: false,
             theme: "system".into(),
+            window_mode: "full".into(),
         }
     }
+}
+
+/// Where a window mode was last placed: position in pixels, size in DIPs.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Geom {
+    pub x: i32,
+    pub y: i32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// The main window's remembered placement, one per mode.
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct WindowGeom {
+    pub full: Option<Geom>,
+    pub compact: Option<Geom>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
@@ -108,6 +140,7 @@ pub struct Config {
     pub device_order: Vec<DeviceRef>,
     pub priority_playback: Priority,
     pub priority_recording: Priority,
+    pub window: WindowGeom,
 }
 
 impl Default for Config {
@@ -120,6 +153,7 @@ impl Default for Config {
             device_order: Vec::new(),
             priority_playback: Priority::default(),
             priority_recording: Priority::default(),
+            window: WindowGeom::default(),
         }
     }
 }
@@ -156,7 +190,7 @@ pub fn path() -> PathBuf {
 }
 
 pub enum Loaded {
-    Ok(Config),
+    Ok(Box<Config>),
     Missing,
     Corrupt(PathBuf),
 }
@@ -174,7 +208,7 @@ pub fn load() -> Loaded {
     match serde_json::from_str::<Config>(&text) {
         Ok(mut c) => {
             c.normalize();
-            Loaded::Ok(c)
+            Loaded::Ok(Box::new(c))
         }
         Err(e) => {
             let aside = p.with_extension(format!("broken-{}.json", std::process::id()));
@@ -253,4 +287,26 @@ pub fn import_audio_switcher(all: &[Device]) -> Option<(Config, usize)> {
     }
     let n = cfg.hotkeys.len();
     Some((cfg, n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_loads_as_full_window() {
+        let c: Config = serde_json::from_str(r#"{"version":1,"settings":{"theme":"dark"}}"#).unwrap();
+        assert_eq!(c.settings.window_mode, "full");
+        assert!(!c.settings.compact());
+        assert_eq!(c.window, WindowGeom::default());
+    }
+
+    #[test]
+    fn window_geometry_round_trips() {
+        let mut c = Config::default();
+        c.settings.window_mode = "compact".into();
+        c.window.compact = Some(Geom { x: 10, y: -20, w: 360.0, h: 480.0 });
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+    }
 }

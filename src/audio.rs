@@ -142,6 +142,14 @@ pub enum AudioEvent {
     Levels(Vec<(String, f32, f32, bool)>),
 }
 
+/// The default endpoint's state right after a relative volume change.
+pub struct VolumeNow {
+    pub id: String,
+    pub name: String,
+    pub level: f32,
+    pub muted: bool,
+}
+
 type Reply<T> = Sender<Result<T, String>>;
 
 enum Req {
@@ -152,6 +160,7 @@ enum Req {
     SetVolume(String, f32, Reply<()>),
     SetMute(String, bool, Reply<()>),
     ToggleMuteDefault(Flow, Reply<(String, bool)>),
+    StepVolume(Flow, f32, Reply<VolumeNow>),
     SetEnabled(String, bool, Reply<()>),
 }
 
@@ -181,6 +190,11 @@ impl AudioHandle {
     /// Returns (device name, now muted)
     pub fn toggle_mute_default(&self, flow: Flow) -> Result<(String, bool), String> {
         self.call(|r| Req::ToggleMuteDefault(flow, r))
+    }
+    /// Move the default device's volume by `delta` (a fraction, clamped to 0..=1). Like the
+    /// Windows tray, this leaves mute alone: the caller reports `muted` back to the user.
+    pub fn step_volume(&self, flow: Flow, delta: f32) -> Result<VolumeNow, String> {
+        self.call(|r| Req::StepVolume(flow, delta, r))
     }
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
         self.call(|r| Req::SetEnabled(id.to_string(), enabled, r))
@@ -531,6 +545,7 @@ impl Worker {
                 | Req::SetMute(_, _, r)
                 | Req::SetEnabled(_, _, r) => drop(r.send(Err(msg))),
                 Req::ToggleMuteDefault(_, r) => drop(r.send(Err(msg))),
+                Req::StepVolume(_, _, r) => drop(r.send(Err(msg))),
                 _ => {}
             }
             return;
@@ -573,6 +588,22 @@ impl Worker {
                 })();
                 let _ = r.send(res);
                 let _ = self.tx.send(Req::Changed);
+            }
+            Req::StepVolume(flow, delta, r) => {
+                // Read-modify-write on the default endpoint resolved now, so a device that was
+                // unplugged or swapped mid-scroll is simply followed or reported as an error.
+                let res = (|| unsafe {
+                    let df = if flow == Flow::Playback { eRender } else { eCapture };
+                    let dev = en.GetDefaultAudioEndpoint(df, eConsole).map_err(|_| "No default device".to_string())?;
+                    let id = device_id(&dev).map_err(err)?;
+                    let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).map_err(err)?;
+                    let level = (vol.GetMasterVolumeLevelScalar().map_err(err)? + delta).clamp(0.0, 1.0);
+                    vol.SetMasterVolumeLevelScalar(level, std::ptr::null()).map_err(err)?;
+                    let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                    let store = dev.OpenPropertyStore(STGM_READ).map_err(err)?;
+                    Ok(VolumeNow { id, name: prop_string(&store, &PKEY_Device_FriendlyName), level, muted })
+                })();
+                let _ = r.send(res);
             }
             Req::SetEnabled(id, on, r) => {
                 let res = unsafe {

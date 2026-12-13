@@ -8,6 +8,7 @@
 //! level updates replace an older unsent one of the same kind, so a slow reader
 //! costs a bounded queue rather than a stalled producer.
 
+use crate::config::Geom;
 use crate::gui::app::{Call, Snap};
 use parking_lot::{Condvar, Mutex};
 use serde::de::DeserializeOwned;
@@ -45,6 +46,12 @@ pub enum ToCore {
     Metering(bool),
     /// "Keep running when the window closes" is off: quit everything.
     Quit,
+    /// The window was moved or resized (position in pixels, size in DIPs): the core
+    /// remembers it per mode, as the only writer of the config file.
+    Window {
+        compact: bool,
+        geom: Geom,
+    },
     /// A `Show` was handled.
     ShowAck,
     /// The window is closed and this process is about to exit.

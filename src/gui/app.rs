@@ -461,13 +461,14 @@ impl App {
                 self.prev_counts[i] = c;
             }
         }
-        if matches!(self.page, Page::Playback | Page::Recording) {
+        if self.compact() || matches!(self.page, Page::Playback | Page::Recording) {
             ui.arm_flip();
         }
         if first {
             // the page renders now; app-in starts two frames later, when ui_ready reveals
-            // the window (requestAnimationFrame × 2 in app.js)
-            self.app_t0 = Some(now + 2.0 / 60.0);
+            // the window (requestAnimationFrame × 2 in app.js): 32 ms after the state in the
+            // reference, whose frames land on its 4 ms clock
+            self.app_t0 = Some(now + 0.032);
             self.page_t0 = now;
             self.fresh = true;
             if self.hash == "hotkeys-new" {
@@ -702,6 +703,17 @@ impl App {
         ui.scroll_to(view_id(p), 0.0, false);
     }
 
+    /// The window mode was switched: the new view rises in like a fresh page.
+    pub fn mode_changed(&mut self, ui: &mut Ui<Msg>) {
+        let now = ui.now;
+        self.close_menu(now);
+        ui.dismiss_tip();
+        self.vt = None;
+        self.page_t0 = now;
+        self.fresh = true;
+        ui.arm_flip();
+    }
+
     // -------------------------------------------------------------- per-frame
 
     pub fn tick(&mut self, ui: &mut Ui<Msg>) {
@@ -734,7 +746,7 @@ impl App {
                 falling = true;
             }
         }
-        if falling && matches!(self.page, Page::Playback | Page::Recording) {
+        if falling && (self.compact() || matches!(self.page, Page::Playback | Page::Recording)) {
             ui.mark_busy();
         }
         // drag: auto-scroll near the edges of the page
@@ -969,7 +981,7 @@ impl App {
                 true
             }
             0x0D | 0x20 => ui.activate_focus(),
-            0x31..=0x35 if mods_now == 2 && self.editor.is_none() => {
+            0x31..=0x35 if mods_now == 2 && self.editor.is_none() && !self.compact() => {
                 self.go(ui, ORDER[(vk - 0x31) as usize]);
                 true
             }
@@ -1289,6 +1301,7 @@ impl App {
         if set_def && !self.rendered_default.get(id).copied().unwrap_or(false) {
             self.pending.insert(id.to_string());
             ui.trigger(hid(("card", id)), "pulse");
+            ui.trigger(hid(("crow", id)), "pulse");
             self.rendered_default.insert(id.to_string(), true);
         }
         let (pd, pc) = match &self.opt_default {
