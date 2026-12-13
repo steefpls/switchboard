@@ -30,14 +30,33 @@ KEYS = {"escape": "Escape", "esc": "Escape", "tab": "Tab", "enter": "Enter", "sp
         "down": "ArrowDown", "left": "ArrowLeft", "right": "ArrowRight"}
 
 # Tag every animation with the virtual time it first appeared, pause it, and seek all of them.
+#
+# A view transition is the exception. Chromium captures the old page on a rendering frame, runs
+# the update callback, and starts the pseudo-element animations (and the new page's own) on the
+# frame after; headless, those frames run on wall time, so the tags would land anywhere from 4 to
+# 32 ms after the click from run to run. In the app at 60 Hz they start one frame after the
+# click, so everything that appears while a transition is pending is pinned to that instant.
+VT = """(() => {
+  const start = Document.prototype.startViewTransition;
+  if (!start) return;
+  Document.prototype.startViewTransition = function (...a) { window.__vtOpen = true; return start.apply(this, a); };
+})();"""
 TAG = """(v) => {
+  // what the input started synchronously (ripple, indicator, hover) starts now; what the
+  // transition's update brings in starts a frame later
   for (const a of document.getAnimations()) {
     if (a.__v === undefined) { a.__v = v; a.pause(); a.currentTime = 0; }
   }
+  if (window.__vtOpen && window.__vtV === undefined) window.__vtV = v + 1000 / 60;
 }"""
 SEEK = """(v) => {
+  let vtStarted = false;
   for (const a of document.getAnimations()) {
-    if (a.__v === undefined) { a.__v = v; a.pause(); }
+    if (a.__v === undefined) {
+      a.__v = window.__vtV ?? v;
+      a.pause();
+      if (a.effect && (a.effect.pseudoElement || '').startsWith('::view-transition')) vtStarted = true;
+    }
     const t = Math.max(0, v - a.__v);
     const end = a.effect ? a.effect.getComputedTiming().endTime : Infinity;
     // a finite animation that reached its end finishes for real, so animationend /
@@ -45,6 +64,7 @@ SEEK = """(v) => {
     if (end !== Infinity && t >= end && a.playState !== 'finished') a.finish();
     else if (a.playState !== 'finished') a.currentTime = t;
   }
+  if (vtStarted) { window.__vtOpen = false; window.__vtV = undefined; }
 }"""
 
 
@@ -95,6 +115,7 @@ async def run_web(script, out: Path):
         # meters off: they are random in mock.js (installed before mock.js grabs setInterval)
         await page.add_init_script("""(() => { const iv = window.setInterval; window.setInterval = (f, ms, ...a) => ms === 50 ? 0 : iv(f, ms, ...a); })();""")
         await page.add_init_script(path=str(HERE / "mock.js"))
+        await page.add_init_script(VT)
         w = Web(page, out)
         osd_mode = False
         for line in lines:
@@ -221,7 +242,11 @@ def main():
         asyncio.run(run_web(script, base / "web2"))
         diff(base / "web", base / "web2", base / "noise")
         return
-    subprocess.run([str(EXE), "--dev-record", str(scene), str(base / "native")], check=True)
+    # probe / anims are web-side diagnostics: the native player gets the scene without them
+    nat_scene = base / "native_scene.txt"
+    base.mkdir(parents=True, exist_ok=True)
+    nat_scene.write_text("".join(l for l in script.splitlines(True) if l.split()[:1] not in (["probe"], ["anims"])), encoding="utf-8")
+    subprocess.run([str(EXE), "--dev-record", str(nat_scene), str(base / "native")], check=True)
     asyncio.run(run_web(script, base / "web"))
     diff(base / "web", base / "native", base / "diff")
     print(f"sheets: {base / 'diff'}")

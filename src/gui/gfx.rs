@@ -48,6 +48,8 @@ pub struct Gfx {
     scratch: RefCell<Vec<(ID2D1Bitmap1, u32, u32)>>,
     /// render targets for composited layers, reused frame to frame (sizes rounded up to 64 px)
     layers: RefCell<Vec<(ID2D1Bitmap1, u32, u32)>>,
+    /// window-sized surfaces for backdrop roots (see `isolated`)
+    isos: RefCell<Vec<(ID2D1Bitmap1, u32, u32)>>,
 }
 
 impl Drop for Gfx {
@@ -55,6 +57,7 @@ impl Drop for Gfx {
     fn drop(&mut self) {
         self.scratch.borrow_mut().clear();
         self.layers.borrow_mut().clear();
+        self.isos.borrow_mut().clear();
         self.icons.borrow_mut().clear();
         unsafe {
             self.dc.SetTarget(None);
@@ -177,6 +180,7 @@ impl Gfx {
                 dashes: RefCell::new(HashMap::new()),
                 scratch: RefCell::new(Vec::new()),
                 layers: RefCell::new(Vec::new()),
+                isos: RefCell::new(Vec::new()),
             })
         }
     }
@@ -291,7 +295,7 @@ impl Gfx {
             self.dc.BeginDraw();
             self.dc.Clear(Some(&cf(clear)));
             self.dc.SetTransform(&m(&Affine::ID));
-            let mut cx = DrawCx { scene, dpi, nback: 0, nlayer: 0 };
+            let mut cx = DrawCx { scene, dpi, nback: 0, nlayer: 0, niso: 0 };
             self.group(&mut cx, root, &Affine::ID);
             self.dc.EndDraw(None, None)?;
             self.dc.SetTarget(None);
@@ -357,40 +361,7 @@ impl Gfx {
         if let Some(g) = self.icons.borrow().get(name) {
             return Some(g.clone());
         }
-        let figs = svg::parse_icon(super::iconset::svg(name)?);
-        let g = unsafe {
-            let path = self.factory.CreatePathGeometry().ok()?;
-            let sink = path.Open().ok()?;
-            for f in &figs {
-                sink.BeginFigure(v2(f.start.0, f.start.1), D2D1_FIGURE_BEGIN_FILLED);
-                for s in &f.segs {
-                    match *s {
-                        Seg::Line(x, y) => sink.AddLine(v2(x, y)),
-                        Seg::Cubic(a, b, c, d, x, y) => sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                            point1: v2(a, b),
-                            point2: v2(c, d),
-                            point3: v2(x, y),
-                        }),
-                        Seg::Quad(a, b, x, y) => sink
-                            .AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v2(a, b), point2: v2(x, y) }),
-                        Seg::Arc { x, y, rx, ry, rot, large, sweep } => sink.AddArc(&D2D1_ARC_SEGMENT {
-                            point: v2(x, y),
-                            size: D2D_SIZE_F { width: rx, height: ry },
-                            rotationAngle: rot,
-                            sweepDirection: if sweep {
-                                D2D1_SWEEP_DIRECTION_CLOCKWISE
-                            } else {
-                                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
-                            },
-                            arcSize: if large { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
-                        }),
-                    }
-                }
-                sink.EndFigure(if f.closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
-            }
-            sink.Close().ok()?;
-            path
-        };
+        let g = icon_geometry(&self.factory, name, false)?;
         self.icons.borrow_mut().insert(name, g.clone());
         Some(g)
     }
@@ -506,10 +477,9 @@ impl Gfx {
             self.blurred(cx, g, &tf);
             return;
         }
-        // a backdrop read inside an opacity layer comes out unfiltered: record such a
-        // group and fade the recorded picture instead
+        // an element with opacity < 1 is a backdrop root: see `isolated`
         if g.opacity < 0.999 && has_backdrop(g) {
-            self.faded(cx, g, parent);
+            self.isolated(cx, g, parent);
             return;
         }
         let mut pushed = 0;
@@ -542,50 +512,45 @@ impl Gfx {
         }
     }
 
-    /// Two pictures added together (plus-lighter) in isolation, then drawn source-over.
-    fn plus(&self, cx: &mut DrawCx, a: &Group, b: &Group, tf: &Affine) {
+    /// A group with opacity < 1 that holds backdrop-filters. It is a Backdrop Root (Filter
+    /// Effects 2): it paints into a transparent surface of its own, its own `backdrop-filter`
+    /// reads what lies behind it, its descendants' read only what it has painted so far, and the
+    /// surface is composited with the opacity at the end. A dialog inside a fading scrim thus
+    /// fades with it and frosts the scrim, not the page.
+    fn isolated(&self, cx: &mut DrawCx, g: &Group, parent: &Affine) {
         unsafe {
-            let rec = |cx: &mut DrawCx, g: &Group| -> Option<ID2D1CommandList> {
-                let list = self.dc.CreateCommandList().ok()?;
-                let prev = self.dc.GetTarget().ok();
-                self.dc.SetTarget(&list);
-                self.group(cx, g, tf);
-                let _ = list.Close();
-                self.dc.SetTarget(prev.as_ref());
-                Some(list)
+            let s = cx.scene.GetPixelSize();
+            let surface = {
+                let mut pool = self.isos.borrow_mut();
+                let i = cx.niso;
+                cx.niso += 1;
+                if pool.get(i).is_some_and(|(_, w, h)| *w != s.width || *h != s.height) {
+                    pool.truncate(i);
+                }
+                if pool.len() <= i {
+                    let Ok(b) = bitmap(&self.dc, s.width, s.height, cx.dpi, D2D1_BITMAP_OPTIONS_TARGET) else { return };
+                    pool.push((b, s.width, s.height));
+                }
+                pool[i].0.clone()
             };
-            let (Some(la), Some(lb)) = (rec(cx, a), rec(cx, b)) else { return };
-            let Ok(fx) = self.dc.CreateEffect(&CLSID_D2D1Composite) else { return };
-            fx.SetInput(0, &lb, true);
-            fx.SetInput(1, &la, true);
-            let _ = fx.SetValue(
-                D2D1_COMPOSITE_PROP_MODE.0 as u32,
-                D2D1_PROPERTY_TYPE_ENUM,
-                &(D2D1_COMPOSITE_MODE_PLUS.0 as u32).to_le_bytes(),
-            );
-            if let Ok(out) = fx.GetOutput() {
-                self.dc.SetTransform(&m(&Affine::ID));
-                self.dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-            }
-        }
-    }
-
-    fn faded(&self, cx: &mut DrawCx, g: &Group, parent: &Affine) {
-        unsafe {
-            let Ok(list) = self.dc.CreateCommandList() else { return };
             let prev = self.dc.GetTarget().ok();
-            self.dc.SetTarget(&list);
-            let inner = Group { opacity: 1.0, ..g.clone() };
-            self.group(cx, &inner, parent);
-            let _ = list.Close();
-            self.dc.SetTarget(prev.as_ref());
-            let Ok(fx) = self.dc.CreateEffect(&CLSID_D2D1Opacity) else { return };
-            fx.SetInput(0, &list, true);
-            let _ = fx.SetValue(D2D1_OPACITY_PROP_OPACITY.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &g.opacity.to_le_bytes());
-            if let Ok(out) = fx.GetOutput() {
-                self.dc.SetTransform(&m(&Affine::ID));
-                self.dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            self.dc.SetTarget(&surface);
+            self.dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            let (own, rest): (Vec<Cmd>, Vec<Cmd>) =
+                g.items.iter().cloned().partition(|c| matches!(c, Cmd::Backdrop { .. }));
+            // its own backdrop: what is behind it
+            if !own.is_empty() {
+                self.group(cx, &Group { opacity: 1.0, items: own, ..g.clone_shallow() }, parent);
             }
+            // everything inside: backdrops read this surface
+            let mut inner = DrawCx { scene: &surface, dpi: cx.dpi, nback: cx.nback, nlayer: cx.nlayer, niso: cx.niso };
+            self.group(&mut inner, &Group { opacity: 1.0, items: rest, ..g.clone_shallow() }, parent);
+            (cx.nback, cx.nlayer, cx.niso) = (inner.nback, inner.nlayer, inner.niso);
+            self.dc.SetTarget(prev.as_ref());
+            self.dc.SetTransform(&m(&Affine::ID));
+            let k = cx.dpi / 96.0;
+            let dst = D2D_RECT_F { left: 0.0, top: 0.0, right: s.width as f32 / k, bottom: s.height as f32 / k };
+            self.dc.DrawBitmap(&surface, Some(&dst), g.opacity, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
             self.dc.SetTransform(&m(parent));
         }
     }
@@ -594,8 +559,67 @@ impl Gfx {
     /// layer space and the compositor draws that bitmap through the transform, filtered
     /// bilinearly, so text and edges come out resampled rather than re-drawn at the new size.
     /// Its backdrop-filter is applied at composite time, so backdrops are drawn live first.
+    /// Rasterize a recorded picture into a pooled layer bitmap (whole device pixels from
+    /// `origin`) and draw it through `tf` with bilinear filtering, as a compositor would.
+    fn draw_layer(
+        &self,
+        cx: &mut DrawCx,
+        list: &ID2D1CommandList,
+        origin: (f32, f32),
+        px: (u32, u32),
+        tf: &Affine,
+        opacity: f32,
+    ) {
+        let (ox, oy) = origin;
+        let (pw, ph) = px;
+        let k = cx.dpi / 96.0;
+        unsafe {
+            let prev = self.dc.GetTarget().ok();
+            let bmp = {
+                let mut pool = self.layers.borrow_mut();
+                let i = cx.nlayer;
+                cx.nlayer += 1;
+                let fits = pool.get(i).is_some_and(|(_, w, h)| *w >= pw && *h >= ph);
+                if !fits {
+                    let (bw, bh) = (pw.div_ceil(64) * 64, ph.div_ceil(64) * 64);
+                    let Ok(b) = bitmap(&self.dc, bw, bh, cx.dpi, D2D1_BITMAP_OPTIONS_TARGET) else { return };
+                    if i < pool.len() {
+                        pool[i] = (b, bw, bh);
+                    } else {
+                        pool.push((b, bw, bh));
+                    }
+                }
+                pool[i].0.clone()
+            };
+            self.dc.SetTarget(&bmp);
+            self.dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            self.dc.SetTransform(&m(&Affine::translate(-ox, -oy)));
+            self.dc.DrawImage(list, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            self.dc.SetTarget(prev.as_ref());
+            self.dc.SetTransform(&m(&Affine::translate(ox, oy).then(tf)));
+            let dst = D2D_RECT_F { left: 0.0, top: 0.0, right: pw as f32 / k, bottom: ph as f32 / k };
+            self.dc.DrawBitmap(&bmp, Some(&dst), opacity, D2D1_INTERPOLATION_MODE_LINEAR, Some(&dst), None);
+        }
+    }
+
     fn rastered(&self, cx: &mut DrawCx, g: &Group, parent: &Affine) {
-        let tf = g.tf.then(parent);
+        // Chromium paints the layer's contents snapped at the box's static position and applies
+        // only the animated transform fractionally: snap the layout part, then transform
+        let tf = {
+            let at = Affine::translate(g.origin.0, g.origin.1).then(parent);
+            let k = cx.dpi / 96.0;
+            let own = g.tf.then(&Affine::translate(-g.origin.0, -g.origin.1));
+            if g.moving && at.is_translate() {
+                let snapped = Affine::translate((at.e * k).round() / k - at.e, (at.f * k).round() / k - at.f);
+                own.then(&at).then(&snapped)
+            } else if g.moving {
+                // under a transformed (animating) parent the offset snaps in that parent's space
+                let (ox, oy) = ((g.origin.0 * k).round() / k, (g.origin.1 * k).round() / k);
+                own.then(&Affine::translate(ox, oy)).then(parent)
+            } else {
+                g.tf.then(parent)
+            }
+        };
         let backs = only_backdrops(g);
         if !backs.items.is_empty() {
             self.group(cx, &Group { layer: false, moving: false, ..backs }, parent);
@@ -612,50 +636,24 @@ impl Gfx {
             self.dc.SetTransform(&m(&Affine::ID));
             self.group(cx, &content, &Affine::ID);
             let _ = list.Close();
-            let Ok(b) = self.dc.GetImageLocalBounds(&list) else {
-                self.dc.SetTarget(prev.as_ref());
-                return;
-            };
-            let k = cx.dpi / 96.0;
-            let (ox, oy) = ((b.left * k).floor() / k, (b.top * k).floor() / k);
-            let (pw, ph) = (((b.right - ox) * k).ceil() as u32, ((b.bottom - oy) * k).ceil() as u32);
-            if pw == 0 || ph == 0 || pw > 8192 || ph > 8192 {
-                self.dc.SetTarget(prev.as_ref());
-                return;
-            }
-            let bmp = {
-                let mut pool = self.layers.borrow_mut();
-                let i = cx.nlayer;
-                cx.nlayer += 1;
-                let fits = pool.get(i).is_some_and(|(_, w, h)| *w >= pw && *h >= ph);
-                if !fits {
-                    let (bw, bh) = (pw.div_ceil(64) * 64, ph.div_ceil(64) * 64);
-                    let Ok(b) = bitmap(&self.dc, bw, bh, cx.dpi, D2D1_BITMAP_OPTIONS_TARGET) else {
-                        drop(pool);
-                        self.dc.SetTarget(prev.as_ref());
-                        return;
-                    };
-                    if i < pool.len() {
-                        pool[i] = (b, bw, bh);
-                    } else {
-                        pool.push((b, bw, bh));
-                    }
-                }
-                pool[i].0.clone()
-            };
-            self.dc.SetTarget(&bmp);
-            self.dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            self.dc.SetTransform(&m(&Affine::translate(-ox, -oy)));
-            self.dc.DrawImage(&list, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             self.dc.SetTarget(prev.as_ref());
-            self.dc.SetTransform(&m(&Affine::translate(ox, oy).then(&tf)));
-            let dst = D2D_RECT_F { left: 0.0, top: 0.0, right: pw as f32 / k, bottom: ph as f32 / k };
-            let src = dst;
-            self.dc.DrawBitmap(&bmp, Some(&dst), g.opacity, D2D1_INTERPOLATION_MODE_LINEAR, Some(&src), None);
+            // everything may have been lifted out, leaving an empty (infinite-bounds) picture:
+            // then only the lifted children draw
+            if let Ok(b) = self.dc.GetImageLocalBounds(&list) {
+                let k = cx.dpi / 96.0;
+                let (ox, oy) = ((b.left * k).floor() / k, (b.top * k).floor() / k);
+                let (pw, ph) = (((b.right - ox) * k).ceil(), ((b.bottom - oy) * k).ceil());
+                if b.left.is_finite() && b.bottom.is_finite() && pw >= 1.0 && ph >= 1.0 && pw <= 8192.0 && ph <= 8192.0
+                {
+                    self.draw_layer(cx, &list, (ox, oy), (pw as u32, ph as u32), &tf, g.opacity);
+                }
+            }
+            // the layer's own clip bounds what was lifted out of it, as it bounds the rest
+            let own = g.clip.map(|c| (c, Affine::ID));
             for l in lifted {
                 let c = Group { opacity: l.child.opacity * l.op * g.opacity, ..l.child };
                 let mut pushed = 0;
-                for (clip, at) in &l.clips {
+                for (clip, at) in own.iter().chain(&l.clips) {
                     let geo = self
                         .rr_geom(clip)
                         .and_then(|x| self.factory.CreateTransformedGeometry(&x, &m(&at.then(&tf))).ok());
@@ -711,9 +709,13 @@ impl Gfx {
                     self.dc.SetTransform(&m(tf));
                 }
                 Cmd::Under(a, b) => {
-                    // ::view-transition-old/new keep the UA `mix-blend-mode: plus-lighter`
-                    // inside their isolated image pair (only `animation` is overridden)
-                    self.plus(cx, a, b, tf);
+                    // ::view-transition-old, then -new over it. The UA blends the pair with
+                    // `mix-blend-mode: plus-lighter`, but through an animation of its own, which
+                    // the app's `animation:` overrides replace: they blend normally.
+                    // Both sit at whole pixels (see the view transition in pages.rs), so neither
+                    // is resampled.
+                    self.group(cx, &Group { moving: false, ..(**b).clone() }, tf);
+                    self.group(cx, &Group { moving: false, ..(**a).clone() }, tf);
                     self.dc.SetTransform(&m(tf));
                 }
                 Cmd::Fill(rr, p) => {
@@ -788,7 +790,16 @@ impl Gfx {
                 }
                 Cmd::Shadow { shape, blur, color, clip_out } => {
                     let k = cx.dpi / 96.0;
-                    self.shadow(&snap(shape, tf, k), *blur, *color, &snap(clip_out, tf, k))
+                    // Chromium snaps the border box, then spreads and offsets it exactly: a
+                    // 1.5px ring keeps its anti-aliased half pixel instead of snapping to 1 or 2
+                    let b = snap(clip_out, tf, k);
+                    let (dx, dy) = (b.rect.x - clip_out.rect.x, b.rect.y - clip_out.rect.y);
+                    let (dw, dh) = (b.rect.w - clip_out.rect.w, b.rect.h - clip_out.rect.h);
+                    let shape = RRect {
+                        rect: Rect::new(shape.rect.x + dx, shape.rect.y + dy, shape.rect.w + dw, shape.rect.h + dh),
+                        r: shape.r,
+                    };
+                    self.shadow(&shape, *blur, *color, &b)
                 }
                 Cmd::Text { text, x, y, color } => {
                     if color.is_clear() {
@@ -1122,4 +1133,95 @@ struct DrawCx<'a> {
     dpi: f32,
     nback: usize,
     nlayer: usize,
+    niso: usize,
+}
+
+/// An icon's path in its 24-unit viewBox. `winding` selects SVG's default `fill-rule: nonzero`
+/// (for hit-testing); drawing keeps the alternate rule its figures were tuned with.
+fn icon_geometry(factory: &ID2D1Factory1, name: &str, winding: bool) -> Option<ID2D1PathGeometry1> {
+    let figs = svg::parse_icon(super::iconset::svg(name)?);
+    unsafe {
+        let path = factory.CreatePathGeometry().ok()?;
+        let sink = path.Open().ok()?;
+        if winding {
+            sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+        }
+        for f in &figs {
+            sink.BeginFigure(v2(f.start.0, f.start.1), D2D1_FIGURE_BEGIN_FILLED);
+            for s in &f.segs {
+                match *s {
+                    Seg::Line(x, y) => sink.AddLine(v2(x, y)),
+                    Seg::Cubic(a, b, c, d, x, y) => {
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(a, b), point2: v2(c, d), point3: v2(x, y) })
+                    }
+                    Seg::Quad(a, b, x, y) => {
+                        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v2(a, b), point2: v2(x, y) })
+                    }
+                    Seg::Arc { x, y, rx, ry, rot, large, sweep } => sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: v2(x, y),
+                        size: D2D_SIZE_F { width: rx, height: ry },
+                        rotationAngle: rot,
+                        sweepDirection: if sweep {
+                            D2D1_SWEEP_DIRECTION_CLOCKWISE
+                        } else {
+                            D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+                        },
+                        arcSize: if large { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                    }),
+                }
+            }
+            sink.EndFigure(if f.closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+        }
+        sink.Close().ok()?;
+        Some(path)
+    }
+}
+
+/// Whether a point in an icon's 24-unit viewBox is on what the browser hit-tests for an SVG
+/// shape (`pointer-events: visiblePainted`): its fill when filled, and its stroke, with the
+/// set's round caps and joins.
+pub fn icon_contains(name: &'static str, u: f32, v: f32, stroke: f32, filled: bool) -> bool {
+    /// factory, round-cap stroke style, and the geometries built so far
+    type HitCache = (ID2D1Factory1, ID2D1StrokeStyle, HashMap<&'static str, ID2D1PathGeometry1>);
+    thread_local! {
+        static HIT: std::cell::RefCell<Option<HitCache>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    HIT.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.is_none() {
+            let made = unsafe {
+                let f: ID2D1Factory1 = match D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) {
+                    Ok(f) => f,
+                    Err(_) => return false,
+                };
+                let props = D2D1_STROKE_STYLE_PROPERTIES1 {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    ..Default::default()
+                };
+                let Ok(st) = f.CreateStrokeStyle(&props, None) else { return false };
+                (f, st.cast::<ID2D1StrokeStyle>().ok())
+            };
+            let Some(st) = made.1 else { return false };
+            *h = Some((made.0, st, HashMap::new()));
+        }
+        let (f, st, cache) = h.as_mut().unwrap();
+        if !cache.contains_key(name) {
+            match icon_geometry(f, name, true) {
+                Some(g) => {
+                    cache.insert(name, g);
+                }
+                None => return false,
+            }
+        }
+        let g = &cache[name];
+        unsafe {
+            let p = v2(u, v);
+            let on_stroke = g.StrokeContainsPoint(p, stroke, &*st, None, 0.25).is_ok_and(|b| b.as_bool());
+            on_stroke || (filled && g.FillContainsPoint(p, None, 0.25).is_ok_and(|b| b.as_bool()))
+        }
+    })
 }

@@ -86,7 +86,7 @@ pub fn frame(o: &Osd, t: f32, accent: Color, reduced: bool) -> (Group, bool) {
         .matrix(46.0, 46.0)
         .then(&Affine::translate(12.0, (bh - 46.0) / 2.0));
     let g = glyph(&o.icon);
-    inner.moving_group(im, iop, !out && t < 0.66, |p| {
+    inner.moving_group(im, (12.0, (bh - 46.0) / 2.0), iop, !out && t < 0.66, |p| {
         p.outer(tile, &ish);
         p.fill(tile, ibg);
         p.icon(g, 12.0, 12.0, 22.0, ifg, 2.0);
@@ -120,14 +120,18 @@ pub fn frame(o: &Osd, t: f32, accent: Color, reduced: bool) -> (Group, bool) {
     let tx0 = 12.0 + 46.0 + 14.0;
     let ty0 = (bh - text_h) / 2.0;
     let (top, ttx) = slide(0.08);
-    inner.moving_group(Affine::translate(tx0 + ttx, ty0), top, !out && t < 0.58, |p| {
+    inner.moving_group(Affine::translate(tx0 + ttx, ty0), (tx0, ty0), top, !out && t < 0.58, |p| {
         p.text(tobj.clone(), 0.0, 0.0, hex("#f5f5f7"))
     });
     if !o.subtitle.is_empty() {
         let (sop, stx) = slide(0.14);
-        inner.moving_group(Affine::translate(tx0 + stx, ty0 + tobj.h), sop, !out && t < 0.64, |p| {
-            p.text(sobj.clone(), 0.0, 0.0, hex("#a8a8b3"))
-        });
+        inner.moving_group(
+            Affine::translate(tx0 + stx, ty0 + tobj.h),
+            (tx0, ty0 + tobj.h),
+            sop,
+            !out && t < 0.64,
+            |p| p.text(sobj.clone(), 0.0, 0.0, hex("#a8a8b3")),
+        );
     }
 
     // ---- countdown bar: drains over 1.5s (linear), stays empty while fading out
@@ -156,6 +160,7 @@ pub fn frame(o: &Osd, t: f32, accent: Color, reduced: bool) -> (Group, bool) {
             opacity: op,
             items: p.items,
             moving: busy && (out || t < 0.55),
+            origin: (bx, by),
             ..Default::default()
         }))],
         ..Default::default()

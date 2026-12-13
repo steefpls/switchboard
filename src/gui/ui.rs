@@ -171,6 +171,8 @@ pub struct El<M> {
     pub scroll: bool,
     pub z: i32,
     pub nohit: bool,
+    /// an inline SVG icon (name, filled): hit-tested as the browser does, see [`El::svg_hit`]
+    pub svg: Option<(&'static str, bool)>,
     pub snap: bool,
     pub layer: bool,
     /// Draw this element over another picture (the old view during a view transition).
@@ -205,6 +207,7 @@ impl<M> El<M> {
             scroll: false,
             z: 0,
             nohit: false,
+            svg: None,
             snap: false,
             layer: false,
             plus: None,
@@ -226,7 +229,7 @@ impl<M> El<M> {
     }
     /// A Lucide icon at `size` px (stroke 2 in the 24-unit viewBox).
     pub fn icon(name: &'static str, size: f32, color: Color) -> El<M> {
-        El::new().wh(size, size).shrink(0.0).paint(move |p, r| {
+        El::new().wh(size, size).shrink(0.0).svg_hit(name, false).paint(move |p, r| {
             p.icon(name, 0.0, 0.0, r.w, color, 2.0);
         })
     }
@@ -495,6 +498,14 @@ impl<M> El<M> {
         self.z = z;
         self
     }
+    /// This box is an inline `<svg>` of the named icon drawn over its whole box. Like the
+    /// browser, the box is an element of its own and the icon's shape (its fill if `filled`,
+    /// and its stroke) is another inside it, so `pointerover` fires as the pointer crosses
+    /// between them; a box without a key gets one from its nearest hit ancestor.
+    pub fn svg_hit(mut self, name: &'static str, filled: bool) -> Self {
+        self.svg = Some((name, filled));
+        self
+    }
     pub fn nohit(mut self) -> Self {
         self.nohit = true;
         self
@@ -660,15 +671,32 @@ impl Pt {
                 items: p.items,
                 layer: false,
                 moving: false,
+                origin: (0.0, 0.0),
             })));
         }
     }
     /// A group whose transform is animating (Chromium composites it: see `Group::moving`).
-    pub fn moving_group(&mut self, tf: Affine, opacity: f32, moving: bool, f: impl FnOnce(&mut Pt)) {
+    /// A group whose transform may be animating; `origin` is the static part of `tf` (the
+    /// box's position without its animation), where its contents snap. See [`Group::origin`].
+    pub fn moving_group(
+        &mut self,
+        tf: Affine,
+        origin: (f32, f32),
+        opacity: f32,
+        moving: bool,
+        f: impl FnOnce(&mut Pt),
+    ) {
         let mut p = Pt::new();
         f(&mut p);
         if !p.items.is_empty() {
-            self.items.push(Cmd::Group(Box::new(Group { tf, opacity, items: p.items, moving, ..Default::default() })));
+            self.items.push(Cmd::Group(Box::new(Group {
+                tf,
+                opacity,
+                items: p.items,
+                moving,
+                origin,
+                ..Default::default()
+            })));
         }
     }
     pub fn raw(&mut self, c: Cmd) {
@@ -703,6 +731,8 @@ struct HitEntry<M> {
     local: Rect,
     /// border-radius of the box, for hit-testing its rounded shape
     r: [f32; 4],
+    /// an SVG icon's shape (name, filled), drawn over the whole box
+    shape: Option<(&'static str, bool)>,
     clip: Rect,
     act: Option<Act<M>>,
     scroll: bool,
@@ -737,6 +767,8 @@ struct Seen {
     /// the transform last frame, and the frame it last changed on
     xf: Xf,
     xf_frame: u64,
+    /// when `xf` last changed
+    xf_t: f64,
 }
 
 struct Ghost {
@@ -788,6 +820,8 @@ struct Tip {
     shown: bool,
     x: f32,
     y: f32,
+    /// the box width, fixed when shown
+    w: f32,
 }
 
 struct Slot<T: Lerp> {
@@ -1054,7 +1088,11 @@ impl<M: Clone + 'static> Ui<M> {
                 continue;
             }
             let (lx, ly) = h.inv.apply(x, y);
-            if (RRect { rect: h.local, r: h.r }).contains(lx, ly) {
+            let on_shape = |(name, filled): (&'static str, bool)| {
+                let k = 24.0 / h.local.w.max(1e-3);
+                super::gfx::icon_contains(name, (lx - h.local.x) * k, (ly - h.local.y) * k, 2.0, filled)
+            };
+            if (RRect { rect: h.local, r: h.r }).contains(lx, ly) && h.shape.is_none_or(on_shape) {
                 let mut chain = vec![i];
                 let mut p = h.parent;
                 while let Some(j) = p {
@@ -1497,10 +1535,24 @@ impl<M: Clone + 'static> Ui<M> {
         let now = self.now;
         if !self.tip.shown && self.tip.for_id != 0 && !self.no_tips && self.buttons == 0 {
             if now - self.tip.since >= 0.45 {
-                if let Some(r) = self.seen.get(&self.tip.for_id).map(|s| s.rect) {
+                // getBoundingClientRect(): the target's box through its transforms right now
+                // (a hovered card's lift, a hovered button's scale)
+                let fid = self.tip.for_id;
+                let r = self
+                    .hits
+                    .iter()
+                    .find(|h| h.id == fid)
+                    .map(|h| h.inv.invert().bounds(&h.local))
+                    .or_else(|| self.seen.get(&fid).map(|s| s.rect));
+                if let Some(r) = r {
                     let st = TextStyle { wrap: true, ..TextStyle::new(12.0) };
                     let t = text::layout(&self.tip.text, &st, Some(240.0));
-                    let (w, h) = (text::lu(t.w) + 20.0, t.h + 12.0);
+                    // `max-width: 260px` on a shrink-to-fit box: text that has to wrap makes it
+                    // the full 260, not as wide as its longest line
+                    let one_line = text::layout(&self.tip.text, &TextStyle::new(12.0), None);
+                    let wraps = text::lu(one_line.w) > 240.0;
+                    let (w, h) = (if wraps { 260.0 } else { text::lu(t.w) + 20.0 }, t.h + 12.0);
+                    self.tip.w = w;
                     self.tip.x = (r.cx() - w / 2.0).min(self.w - w - 8.0).max(8.0);
                     let mut y = r.y - h - 8.0;
                     if y < 8.0 {
@@ -1526,7 +1578,7 @@ impl<M: Clone + 'static> Ui<M> {
         let th = self.th;
         let st = TextStyle { wrap: true, ..TextStyle::new(12.0) };
         let t = text::layout(&self.tip.text, &st, Some(240.0));
-        let (w, h) = (text::lu(t.w) + 20.0, t.h + 12.0);
+        let (w, h) = (self.tip.w, t.h + 12.0);
         let box_ = Rect::new(0.0, 0.0, w, h);
         let xf =
             Xf { ty: self.tip_ty.value(now), sx: self.tip_sc.value(now), sy: self.tip_sc.value(now), ..Xf::default() };
@@ -1676,6 +1728,7 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
                 flip: None,
                 xf: Xf::default(),
                 xf_frame: 0,
+                xf_t: f64::NEG_INFINITY,
             });
             if let Some((dur, ease)) = e.flip {
                 let (ox, oy) = entry.flip.as_ref().and_then(|f| f.offset(now)).unwrap_or((0.0, 0.0));
@@ -1696,8 +1749,11 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
             if entry.xf != xf {
                 entry.xf = xf;
                 entry.xf_frame = frame;
+                entry.xf_t = now;
             }
-            moving = entry.xf_frame + 1 >= frame && frame > 0;
+            // changed this frame or the one before at 60 Hz (by time, so re-rendering the same
+            // instant, as a screenshot does, doesn't stop it)
+            moving = entry.xf_frame > 0 && now - entry.xf_t <= 0.02;
             entry.frame = frame;
             entry.pos = abs;
             entry.rect = Rect::new(abs.0 - scroll_off.0, abs.1 - scroll_off.1, w, h);
@@ -1775,14 +1831,19 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
         // hit entry
         let mut my_hit = hit_parent;
         let my_clip = clip;
-        if e.id != 0 && !e.nohit {
+        let svg_id = match (e.svg, hit_parent) {
+            (Some((name, _)), Some(p)) if e.id == 0 && !e.nohit => hid(("svg", self.hits[p].id, name)),
+            _ => e.id,
+        };
+        if svg_id != 0 && !e.nohit {
             let idx = self.hits.len();
             self.hits.push(HitEntry {
-                id: e.id,
+                id: svg_id,
                 parent: hit_parent,
                 inv: my_tf.invert(),
                 local: r0,
                 r: e.look.r,
+                shape: None,
                 clip: my_clip,
                 act: e.act.as_ref().map(|a| (**a).clone()),
                 scroll: e.scroll,
@@ -1791,6 +1852,23 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
                 self.focusables.push(e.id);
             }
             my_hit = Some(idx);
+            if let Some(shape) = e.svg {
+                // a style change to what is hit-tested (the fill) re-runs the hover hit test
+                // under a still pointer, as a layout change does
+                self.sig = (self.sig ^ hid((svg_id, shape))).wrapping_mul(0x100_0000_01b3);
+                // the icon's <path>: a child of the <svg> box, hit only on its painted shape
+                self.hits.push(HitEntry {
+                    id: hid(("path", svg_id)),
+                    parent: Some(idx),
+                    inv: my_tf.invert(),
+                    local: r0,
+                    r: [0.0; 4],
+                    shape: Some(shape),
+                    clip: my_clip,
+                    act: None,
+                    scroll: false,
+                });
+            }
         }
 
         // children
@@ -1893,6 +1971,7 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
                 items: pt.items,
                 layer: e.layer,
                 moving,
+                origin: (x, y),
             }
         } else {
             pre.items.push(Cmd::Group(Box::new(Group { clip: clip_rr, items: pt.items, ..Default::default() })));
@@ -1904,6 +1983,7 @@ impl<M: Clone + 'static> PaintCx<'_, M> {
                 items: pre.items,
                 layer: e.layer,
                 moving,
+                origin: (x, y),
             }
         };
         if e.id != 0 && (e.snap || e.leave.is_some()) {

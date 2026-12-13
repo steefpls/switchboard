@@ -242,6 +242,8 @@ pub struct Editor {
     pub focus_at: Option<f64>,
     /// when listening began: the `listen` pulse's clock
     pub listen_t0: f64,
+    /// when listening last stopped
+    pub listen_end: f64,
 }
 
 pub struct NoticeSt {
@@ -612,6 +614,7 @@ impl App {
             closing: None,
             focus_at: None,
             listen_t0: now,
+            listen_end: f64::NEG_INFINITY,
         };
         self.validate(&mut ed);
         if is_new {
@@ -876,8 +879,13 @@ impl App {
             return;
         }
         ed.listening = false;
+        ed.listen_end = ui.now;
         ed.live = None;
         ed.keys_gen += 1;
+        // every way the reference stops listening goes through `rec.blur()`
+        if ui.focus == Some(hid("recorder")) {
+            ui.focus = None;
+        }
         self.call(Call::SuspendHotkeys(false), After::Silent);
         let mut ed = self.editor.take().unwrap();
         self.validate(&mut ed);

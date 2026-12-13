@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.2 — 2026-12-13
+
+The last pixels of difference from 1.0.
+
+- Page changes cross-fade like 1.0: the new page draws over the old one at whole pixels, not added to it
+- The hotkey dialog fades in and out as one piece with its blurred backdrop, and the page behind stays
+  untouchable until it has gone
+- Hovering an icon (the star, the menu dots) follows its outline, as the browser hit-tests SVG shapes
+- Tooltips size and place themselves as in 1.0: long ones wrap at 260 px, and they anchor to where the
+  element is drawn, including any animation
+- Shadows and focus rings around moving cards keep their exact spread
+- Hovered and animating cards, the switch popup's text and the app's opening animation land on the same pixels
+  as in 1.0
+- The key-combination field drops its focus and stops pulsing straight away when it stops listening
+- 1.0's own page had two bugs, now fixed in the reference: closing the hotkey dialog skipped its fade-out, and
+  dropping a dragged card replayed its entrance animation
+
 ## 1.1.1 — 2026-12-13
 
 Closer to 1.0, down to the pixel.

@@ -309,7 +309,8 @@ impl Run {
     fn advance(&mut self, dt: f64) {
         let end = self.now() + dt;
         loop {
-            let t = (self.now() + STEP).min(end);
+            // the last step absorbs float drift instead of leaving a near-zero extra frame
+            let t = if self.now() + STEP > end - 1e-6 { end } else { self.now() + STEP };
             self.clock.set(t);
             self.deliver(t);
             if let Some(d) = &mut self.drv {

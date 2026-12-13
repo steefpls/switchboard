@@ -700,20 +700,19 @@ impl App {
                 p.inner(rr, &ring(b2, 1.0));
             })
             .child(body_el);
-        El::new()
-            .key(hid(("backdrop", live)))
-            .abs(Some(0.0), Some(0.0), None, None)
-            .wh(ui.w, ui.h)
+        // a leaving backdrop stays in the page until its animation ends, so it still covers
+        // what is under the pointer (no hover there yet); it just does nothing when clicked
+        let backdrop = El::new().key(hid(("backdrop", live))).abs(Some(0.0), Some(0.0), None, None).wh(ui.w, ui.h);
+        let backdrop = if live { backdrop.on_down(Msg::BackdropDown) } else { backdrop.hover() };
+        backdrop
             .place_center()
             .pad1(24.0)
-            .nohit_if(!live)
-            .on_down(Msg::BackdropDown)
+            // `.backdrop { animation: fade }` fades the whole element, the dialog included
+            .op(bop)
             .paint(move |p, r| {
-                p.group(Affine::ID, bop, None, |p| {
-                    let rr = RRect::new(r, 0.0);
-                    p.raw(Cmd::Backdrop { rr, blur: 6.0, saturate: 1.0 });
-                    p.fill(rr, scrim);
-                });
+                let rr = RRect::new(r, 0.0);
+                p.raw(Cmd::Backdrop { rr, blur: 6.0, saturate: 1.0 });
+                p.fill(rr, scrim);
             })
             .child(modal)
     }
@@ -724,8 +723,8 @@ impl App {
         let conflict = live && self.editor_conflict();
         let s = self.s.clone().unwrap();
         let ed = if live { self.editor.as_ref().unwrap() } else { self.old_editor.as_ref().unwrap() };
-        let (is_new, listening, mods, vk, live_mods, gen, listen_t0) =
-            (ed.is_new, ed.listening, ed.mods, ed.vk, ed.live, ed.keys_gen, ed.listen_t0);
+        let (is_new, listening, mods, vk, live_mods, gen, listen_t0, listen_end) =
+            (ed.is_new, ed.listening, ed.mods, ed.vk, ed.live, ed.keys_gen, ed.listen_t0, ed.listen_end);
         let (ty, flow, roles) = (ed.ty, ed.flow, ed.roles);
         let device = ed.device.clone();
         let (hint, hint_kind) = (ed.hint.clone(), ed.hint_kind);
@@ -751,9 +750,9 @@ impl App {
         };
         let rbg = ui.c(rid, "bg", if rhv { th.surface2 } else { th.surface }, 0.25, EASE);
         // While listening, the `listen` animation owns box-shadow (inset ring and glow), and an
-        // animation overrides transitions: it shows at once, no .25s fade-in. When it stops, the
-        // transition runs from the animated value back to the idle ring. A zero-length tween that
-        // follows the animation every frame gives exactly that.
+        // animation overrides transitions: it shows at once, no .25s fade-in. When it stops,
+        // Chromium starts no transition for a property an animation was driving (measured: idle
+        // 20 ms after Escape), so the ring snaps back too. Zero-length tweens give both.
         let (inner_t, outer_t) = if listening {
             ui.mark_busy();
             // listen 1.6s ease-in-out infinite: 50% { 0 0 0 7px transparent }
@@ -764,7 +763,7 @@ impl App {
         } else {
             (ring(th.border2, 1.0), Shs::NONE)
         };
-        let d = if listening { 0.0 } else { 0.25 };
+        let d = if listening || ui.now - listen_end < 0.02 { 0.0 } else { 0.25 };
         let rin = ui.sh(rid, "in", inner_t, d, EASE);
         let rout = ui.sh(rid, "out", outer_t, d, EASE);
         let mut rec = El::new()

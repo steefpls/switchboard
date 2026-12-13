@@ -35,7 +35,9 @@ impl App {
     pub fn view(&mut self, ui: &mut Ui<Msg>) -> El<Msg> {
         let th = ui.th;
         let now = ui.now;
-        let t0 = *self.app_t0.get_or_insert(now);
+        // `html.ready` (app-in) is set two animation frames after the first render, which
+        // already started the page's own rise animations
+        let t0 = *self.app_t0.get_or_insert(now + 2.0 / 60.0);
         let p = anim_progress((now - t0) as f32, 0.55, 0.0);
         if p < 1.0 {
             ui.mark_busy();
@@ -344,6 +346,9 @@ impl App {
             }
             None => (1.0, 0.0),
         };
+        // Chromium composites both snapshots at whole pixels, flooring the animated
+        // translation (measured: 10.54 draws at 10, -0.013 at -1)
+        let ty = ty.floor();
         // the old page (::view-transition-old) fades up and away underneath the new one
         let old = self.vt.clone().and_then(|(g, t, dir)| {
             let p = (((now - t) / 0.16) as f32).clamp(0.0, 1.0);
@@ -353,7 +358,7 @@ impl App {
             ui.mark_busy();
             let k = IN.at(p);
             let mut g = g;
-            g.tf = g.tf.then(&Affine::translate(0.0, -10.0 * dir * k));
+            g.tf = g.tf.then(&Affine::translate(0.0, (-10.0 * dir * k).floor()));
             g.opacity = 1.0 - k;
             g.blur = 2.0 * k;
             Some(g)
@@ -781,13 +786,17 @@ impl App {
                     ),
                     None => (1.0, 0.0),
                 };
-                El::new().wh(17.0, 17.0).xf(Xf { rot: prot, sx: psc, sy: psc, ..Xf::default() }).paint(move |p, _| {
-                    if star_on {
-                        p.icon_fill("star", 0.0, 0.0, 17.0, fg, 2.0, star_col);
-                    } else {
-                        p.icon("star", 0.0, 0.0, 17.0, fg, 2.0);
-                    }
-                })
+                El::new()
+                    .wh(17.0, 17.0)
+                    .xf(Xf { rot: prot, sx: psc, sy: psc, ..Xf::default() })
+                    .svg_hit("star", star_on)
+                    .paint(move |p, _| {
+                        if star_on {
+                            p.icon_fill("star", 0.0, 0.0, 17.0, fg, 2.0, star_col);
+                        } else {
+                            p.icon("star", 0.0, 0.0, 17.0, fg, 2.0);
+                        }
+                    })
             },
         )
         .tip("Favourite: pinned in the tray menu and used by cycle hotkeys")

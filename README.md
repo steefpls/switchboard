@@ -163,7 +163,7 @@ cargo build --release
 To build the installer as well, install [NSIS](https://nsis.sourceforge.io) and run:
 
 ```powershell
-makensis /DVERSION=1.1.1 installer\switchboard.nsi   # writes dist\Switchboard_1.1.1_x64-setup.exe
+makensis /DVERSION=1.1.2 installer\switchboard.nsi   # writes dist\Switchboard_1.1.2_x64-setup.exe
 ```
 
 ### The reference design and the parity check
@@ -179,13 +179,15 @@ python tools/record/compare.py tools/record/scenes/modal.txt   # writes web | na
 ```
 
 The native side runs as `switchboard --dev-record <scene> <out-dir>`, which renders offscreen and never touches
-your audio devices, mouse or keyboard. The 24 scenes in `tools/record/scenes` (143 frames) cover every page, hover,
+your audio devices, mouse or keyboard. The 24 scenes in `tools/record/scenes` (146 frames) cover every page, hover,
 press, toggle, drag and drop, menu, dialog, toast, tooltip, notice, empty state, scroll and the switch popup.
-Two numbers come out per frame: the share of pixels that differ by more than 24 levels (0.57% on average, most of
+Two numbers come out per frame: the share of pixels that differ by more than 24 levels (0.49% on average, most of
 it glyph anti-aliasing: DirectWrite and Skia rasterise text a little differently), and the same count after a
-1.2 px blur of both, which washes that out and leaves anything misplaced, mistimed or miscoloured (0.50% on
-average, median 0.35%). `--noise` renders the reference twice to show how much of a difference is the browser's
-own jitter: the first frames of a page change vary by several percent between two Chromium runs.
+1.2 px blur of both, which washes that out and leaves anything misplaced, mistimed or miscoloured (0.36% on
+average, median 0.33%, no frame above 1.4%). `--noise` renders the reference twice to show how much of a
+difference is the browser's own jitter. Chromium starts a page change's view transition on its next rendering
+frame, a few milliseconds after the click depending on the run, so the comparison pins those animations to one
+frame after the click.
 
 The GIFs and screenshots in this README are the native app, recorded by `tools/record/media.py`: the same
 offscreen player on a virtual clock, with a drawn cursor and eased, human-paced pointer motion.

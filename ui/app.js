@@ -220,6 +220,9 @@ function sortable(container, itemSel, { onDrop, onLive } = {}) {
     const scroller = $('#view');
     const s = { el, sx: e.clientX, sy: e.clientY, px: e.clientX, py: e.clientY, ox: el.offsetLeft, oy: el.offsetTop, st0: scroller.scrollTop, raf: 0, before: keys() };
     drag = s;
+    // .dragging cancels animations; its entrance (rise / entering) is long over, so drop the
+    // class too, or it would play again from opacity 0 the moment .dragging comes off
+    el.classList.remove('rise', 'entering');
     el.classList.add('dragging');
     document.body.classList.add('is-dragging');
 

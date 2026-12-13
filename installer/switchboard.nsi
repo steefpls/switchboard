@@ -1,5 +1,5 @@
 ; Switchboard installer: per-user, no admin prompt.
-; Build:  makensis /DVERSION=1.1.1 /DEXE=..\target\release\switchboard.exe /DOUT=..\dist\Switchboard_1.1.1_x64-setup.exe installer\switchboard.nsi
+; Build:  makensis /DVERSION=1.1.2 /DEXE=..\target\release\switchboard.exe /DOUT=..\dist\Switchboard_1.1.2_x64-setup.exe installer\switchboard.nsi
 ; It installs to the same place, under the same keys, as the 1.0 installer, so it upgrades 1.0 in place.
 
 Unicode true

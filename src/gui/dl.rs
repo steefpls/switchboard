@@ -292,6 +292,10 @@ pub struct Group {
     /// its transform is animating: also a composited layer, rasterised once and drawn
     /// through the transform (bilinear), never pixel-snapped as a whole
     pub moving: bool,
+    /// the box's layout position inside its parent: the part of `tf` that is not its own
+    /// transform. A moving layer's contents snap at this static position; only the animated
+    /// part of the transform is applied fractionally.
+    pub origin: (f32, f32),
 }
 
 impl Group {
@@ -305,12 +309,22 @@ impl Group {
             items: Vec::new(),
             layer: self.layer,
             moving: self.moving,
+            origin: self.origin,
         }
     }
 }
 
 impl Default for Group {
     fn default() -> Self {
-        Group { tf: Affine::ID, opacity: 1.0, clip: None, blur: 0.0, items: Vec::new(), layer: false, moving: false }
+        Group {
+            tf: Affine::ID,
+            opacity: 1.0,
+            clip: None,
+            blur: 0.0,
+            items: Vec::new(),
+            layer: false,
+            moving: false,
+            origin: (0.0, 0.0),
+        }
     }
 }

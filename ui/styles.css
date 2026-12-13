@@ -431,8 +431,11 @@ html[data-theme="dark"] .slider input::-webkit-slider-thumb { background: #45454
   animation: fade .25s var(--out) both;
 }
 html[data-theme="light"] .backdrop { background: rgba(30,30,40,.2); }
-.backdrop.leaving { animation: fade .2s var(--in) reverse forwards; }
+/* a name of its own: reusing `fade` only retimed the finished entry animation, which then
+   jumped to its end at once and the dialog vanished without fading */
+.backdrop.leaving { animation: fade-back .2s var(--in) reverse forwards; }
 @keyframes fade { from { opacity: 0; } }
+@keyframes fade-back { from { opacity: 0; } }
 .modal {
   width: min(560px, 100%); max-height: 100%; overflow: auto; border-radius: 16px; padding: 22px 22px 18px;
   background: var(--popover); backdrop-filter: blur(40px) saturate(1.4);
