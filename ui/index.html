@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Switchboard</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>
+        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
+          <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs>
+          <rect x="1" y="1" width="22" height="22" rx="6" fill="url(#lg)"/>
+          <g stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".55"><path d="M7.5 6v12M12 6v12M16.5 6v12"/></g>
+          <g fill="#fff"><circle cx="7.5" cy="14" r="2.1"/><circle cx="12" cy="9" r="2.1"/><circle cx="16.5" cy="12.3" r="2.1"/></g>
+        </svg>
+        <span data-tauri-drag-region>Switchboard</span>
+      </div>
+      <div class="winbtns">
+        <button class="winbtn" id="wmin" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+        <button class="winbtn close" id="wclose" aria-label="Close"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+      </div>
+    </header>
+
+    <nav class="sidebar" id="nav">
+      <div class="nav-indicator" id="navind"></div>
+      <button class="nav-item" data-page="playback"><span class="ni" data-icon="speakers"></span><span class="nl">Output</span><em class="count" data-count="playback"></em></button>
+      <button class="nav-item" data-page="recording"><span class="ni" data-icon="microphone"></span><span class="nl">Input</span><em class="count" data-count="recording"></em></button>
+      <button class="nav-item" data-page="hotkeys"><span class="ni" data-icon="keyboard"></span><span class="nl">Hotkeys</span><em class="count" data-count="hotkeys"></em></button>
+      <button class="nav-item" data-page="auto"><span class="ni" data-icon="auto"></span><span class="nl">Auto-switch</span><em class="dot" id="auto-dot"></em></button>
+      <button class="nav-item" data-page="settings"><span class="ni" data-icon="settings"></span><span class="nl">Settings</span></button>
+      <div class="nav-spacer"></div>
+      <button class="nav-item subtle" id="open-sound" data-tip="Open the classic Windows Sound panel"><span class="ni" data-icon="external"></span><span class="nl">Sound panel</span></button>
+    </nav>
+
+    <main class="content" id="content">
+      <div id="notice"></div>
+      <div id="view" class="view"></div>
+    </main>
+  </div>
+
+  <div id="layer"></div>
+  <div id="toasts"></div>
+  <div id="tip" class="tip" role="tooltip"></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OSD scene</title>
+<!-- Recording backdrop for the on-screen display: a desktop, a taskbar, the real osd.html. -->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    position: relative; font: 600 13px "Segoe UI Variable Text", "Segoe UI", sans-serif; color: #fff;
+    background:
+      radial-gradient(60% 90% at 18% 20%, #3b2a8f 0%, transparent 70%),
+      radial-gradient(55% 80% at 85% 30%, #1d4f8f 0%, transparent 70%),
+      radial-gradient(70% 90% at 60% 110%, #6b2f7a 0%, transparent 70%),
+      #14122a;
+  }
+  body::before { content: ""; position: absolute; inset: 0; background: radial-gradient(circle at 50% 40%, transparent 40%, rgba(0,0,0,.35)); }
+  .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; display: flex; justify-content: center; align-items: center; gap: 8px;
+    background: rgba(24,24,32,.78); backdrop-filter: blur(20px); box-shadow: 0 -1px 0 rgba(255,255,255,.08); }
+  .bar i { width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,.12); }
+  .bar i:nth-child(1) { background: linear-gradient(135deg, #4f8cff, #2b5fd9); }
+  .bar i:nth-child(3) { background: linear-gradient(135deg, #8b7bff, #6a4cff); box-shadow: 0 0 0 1px rgba(255,255,255,.2); }
+  .bar .tray { position: absolute; right: 14px; display: flex; gap: 10px; align-items: center; font: 400 11.5px "Segoe UI", sans-serif; opacity: .85; }
+  .bar .tray b { width: 14px; height: 14px; border-radius: 4px; background: linear-gradient(135deg, #8b7bff, #6a4cff); }
+  iframe { position: absolute; left: 50%; bottom: 52px; width: 420px; height: 120px; margin-left: -210px; border: 0; background: transparent; }
+  #keys { position: absolute; left: 50%; top: 26px; display: flex; gap: 6px; align-items: center; padding: 8px 10px; border-radius: 14px;
+    background: rgba(18,18,24,.7); box-shadow: 0 0 0 1px rgba(255,255,255,.1), 0 12px 32px rgba(0,0,0,.4); backdrop-filter: blur(12px);
+    transform: translate(-50%, -10px) scale(.94); opacity: 0; transition: transform .35s cubic-bezier(.34,1.56,.64,1), opacity .25s; }
+  #keys.show { transform: translate(-50%, 0) scale(1); opacity: 1; }
+  #keys kbd { font: inherit; min-width: 14px; text-align: center; padding: 4px 9px; border-radius: 7px;
+    background: linear-gradient(#3a3a46, #2c2c36); box-shadow: inset 0 -2px 0 rgba(0,0,0,.35), 0 0 0 1px rgba(255,255,255,.08);
+    transition: transform .1s; }
+  #keys kbd.down { transform: translateY(1px) scale(.95); }
+  #keys em { font-style: normal; opacity: .45; }
+</style>
+</head>
+<body>
+  <div id="keys"></div>
+  <iframe id="osd" src="../../ui/osd.html" allowtransparency="true"></iframe>
+  <div class="bar"><i></i><i></i><i></i><i></i><i></i><span class="tray"><b></b>ENG&nbsp;&nbsp;10:42</span></div>
+<script>
+  const keys = document.getElementById('keys');
+  const osd = document.getElementById('osd');
+  let hideT = 0;
+  window.press = (combo, payload) => {
+    clearTimeout(hideT);
+    keys.innerHTML = combo.map((k) => `<kbd>${k}</kbd>`).join('<em>+</em>');
+    keys.classList.add('show');
+    const caps = [...keys.querySelectorAll('kbd')];
+    caps.forEach((c) => c.classList.add('down'));
+    setTimeout(() => caps.forEach((c) => c.classList.remove('down')), 160);
+    setTimeout(() => osd.contentWindow.__mock.emit('osd', payload), 120);
+    hideT = setTimeout(() => keys.classList.remove('show'), 1100);
+  };
+  osd.addEventListener('load', () => setTimeout(() => { window.sceneReady = true; }, 400));
+</script>
+</body>
+</html>
