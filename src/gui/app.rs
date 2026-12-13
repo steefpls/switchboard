@@ -10,18 +10,19 @@ use super::ui::*;
 use super::w::*;
 use crate::audio::{DevState, Device, Flow};
 use crate::config::{Action, Config, DeviceRef, Hotkey, RoleSel, Settings};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 // ------------------------------------------------------------------ model
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HkInfo {
     pub id: u32,
     pub error: Option<String>,
     pub connected: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snap {
     pub devices: Vec<Device>,
     pub cfg: Config,
@@ -32,7 +33,7 @@ pub struct Snap {
     pub config_path: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Call {
     SetDefault { id: String, roles: Option<RoleSel> },
     SetVolume { id: String, volume: f32 },

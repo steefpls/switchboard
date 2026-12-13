@@ -7,12 +7,14 @@ mod gui;
 mod host;
 mod hotkeys;
 mod icons;
+mod ipc;
 mod log;
 mod osd;
 mod record;
 mod resolve;
 mod sys;
 mod tray;
+mod uiproc;
 mod win;
 
 use windows::core::w;
@@ -30,6 +32,12 @@ fn main() {
             eprintln!("record: {e}");
             std::process::exit(1);
         }
+        return;
+    }
+    if args.iter().any(|a| a == "--ui") {
+        // the window's own process, started by the core with piped stdin/stdout
+        log::trace("ui process start");
+        uiproc::main();
         return;
     }
     let autostart = std::env::args().any(|a| a == "--autostart");
@@ -56,7 +64,7 @@ fn main() {
             return;
         }
     };
-    let (host, rx) = host::Host::new(proxy.0 as isize);
+    let (host, rx) = host::Host::new_core(proxy.0 as isize);
     let (ctl, show) = match ctl::start(host.clone(), autostart) {
         Ok(x) => x,
         Err(e) => {

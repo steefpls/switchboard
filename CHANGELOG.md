@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The window runs in its own process (`switchboard.exe --ui`, started by the tray process over anonymous pipes).
+  The tray process never loads the window's graphics, and closing the window returns all of its memory to Windows
+
 ## 1.1.2 — 2026-12-13
 
 The last pixels of difference from 1.0.

@@ -4,14 +4,16 @@
 //! `with_shell`; if the shell is already borrowed (a Win32 call made while handling
 //! another message re-entered us) the message is queued and handled right after.
 
-use crate::ctl::{Ctl, Osd, RealBackend};
-use crate::gui::app::App;
+use crate::ctl::{Ctl, Osd};
+use crate::gui::app::{App, Snap};
 use crate::gui::color::Color;
 use crate::gui::driver::Driver;
 use crate::gui::gfx::{Gfx, Surface};
 use crate::gui::ui::Cursor;
 use crate::host::*;
+use crate::ipc::{Outbox, ToCore, ToUi};
 use crate::tray::{self, Tray};
+use crate::uiproc::IpcBackend;
 use crate::{logf, osd, sys};
 use crossbeam_channel::Receiver;
 use std::cell::{Cell, RefCell};
@@ -119,6 +121,7 @@ struct MainWin {
     busy: bool,
     dirty: bool,
     shown: bool,
+    traced: bool,
 }
 
 struct OsdWin {
@@ -130,8 +133,12 @@ struct OsdWin {
     hidden_at: f64,
 }
 
+/// One per process, on the thread that owns the windows. The core process has a
+/// `ctl`, the tray and the OSD; the UI process has `ui_out` and the main window.
 struct Shell {
-    ctl: Arc<Ctl>,
+    ctl: Option<Arc<Ctl>>,
+    host: Host,
+    ui_out: Option<Arc<Outbox<ToCore>>>,
     rx: Receiver<HostCmd>,
     tray: Option<Tray>,
     gfx: Option<Gfx>,
@@ -188,9 +195,18 @@ impl Shell {
     }
 
     fn drain(&mut self) {
+        let mut cmds = Vec::new();
         while let Ok(c) = self.rx.try_recv() {
+            cmds.push(c);
+        }
+        // a newer snapshot / level update makes older ones in the same batch pointless
+        let last = |f: fn(&HostCmd) -> bool| cmds.iter().rposition(f);
+        let (ls, ll) = (last(|c| matches!(c, HostCmd::State(_))), last(|c| matches!(c, HostCmd::Levels(_))));
+        for (i, c) in cmds.into_iter().enumerate() {
             let t = now();
             match c {
+                HostCmd::State(_) if Some(i) != ls => {}
+                HostCmd::Levels(_) if Some(i) != ll => {}
                 HostCmd::State(s) => {
                     if let Some(m) = &mut self.main {
                         m.drv.state(t, *s);
@@ -209,7 +225,15 @@ impl Shell {
                         m.dirty = true;
                     }
                 }
-                HostCmd::ShowMain => self.show_main(),
+                HostCmd::ShowMain if self.ctl.is_some() => self.open_ui(),
+                HostCmd::ShowMain if self.exit => {}
+                HostCmd::ShowMain => {
+                    self.show_main();
+                    if let Some(o) = &self.ui_out {
+                        o.push(ToCore::ShowAck);
+                    }
+                }
+                HostCmd::UiClosed(pid) => self.ui_closed(pid),
                 HostCmd::Osd(o) => self.show_osd(o),
                 HostCmd::Tray(b) => {
                     if let Some(tr) = &mut self.tray {
@@ -227,9 +251,16 @@ impl Shell {
         }
         self.exit = true;
         if let Some(m) = self.main.take() {
+            let hwnd = m.hwnd;
+            drop(m);
             unsafe {
-                let _ = DestroyWindow(m.hwnd);
+                let _ = DestroyWindow(hwnd);
             }
+        }
+        // the core takes the window's process down with it
+        if let Some(l) = self.host.slot().and_then(|s| s.get()) {
+            l.out.push(ToUi::Exit);
+            l.out.close_and_wait(std::time::Duration::from_millis(200));
         }
         if let Some(o) = self.osd.take() {
             unsafe {
@@ -242,8 +273,58 @@ impl Shell {
 
     // -------------------------------------------------------------- main window
 
-    fn show_main(&mut self) {
+    // -------------------------------------------------------------- core: the UI process
+
+    /// Open the window: bring the running UI process forward, or start one.
+    fn open_ui(&mut self) {
+        let Some(ctl) = self.ctl.clone() else { return };
         crate::log::trace("show requested");
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+        let Some(slot) = self.host.slot() else { return };
+        if let Some(l) = slot.get() {
+            unsafe {
+                let _ = AllowSetForegroundWindow(l.pid);
+            }
+            l.show();
+            return;
+        }
+        match crate::uiproc::open(&ctl, &self.host) {
+            Ok(l) => logf!("ui process {} started", l.pid),
+            Err(e) => logf!("ui process: {e}"),
+        }
+    }
+
+    /// The UI process with `pid` has closed or died.
+    fn ui_closed(&mut self, pid: u32) {
+        let (Some(ctl), Some(slot)) = (self.ctl.clone(), self.host.slot()) else { return };
+        let Some(l) = slot.get().filter(|l| l.pid == pid) else { return };
+        slot.set(None);
+        l.out.close();
+        ctl.audio.metering(false);
+        std::thread::spawn(move || ctl.on_main_closed());
+        // a "show" it never got to answer: the user still wants a window
+        if l.pending_shows.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            self.open_ui();
+        }
+    }
+
+    // -------------------------------------------------------------- UI process: main window
+
+    /// The first snapshot from the core (queued in the pipe before this process started).
+    fn first_state(&self) -> Option<Snap> {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match self.rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+                Ok(HostCmd::State(s)) => return Some(*s),
+                Ok(HostCmd::Exit) | Err(_) => return None,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    fn show_main(&mut self) {
         if let Some(m) = &self.main {
             unsafe {
                 if IsIconic(m.hwnd).as_bool() {
@@ -260,7 +341,6 @@ impl Shell {
     }
 
     fn create_main(&mut self) -> windows::core::Result<()> {
-        let ctl = self.ctl.clone();
         unsafe {
             let inst = GetModuleHandleW(None)?;
             // open on the monitor the mouse is on, centred in its work area
@@ -320,11 +400,21 @@ impl Shell {
                     return Ok(());
                 }
             };
-            let be = Box::new(RealBackend::new(ctl.clone()));
+            let Some(out) = self.ui_out.clone() else {
+                let _ = DestroyWindow(hwnd);
+                return Ok(());
+            };
+            let be = Box::new(IpcBackend(out));
             let mut app = App::new(be, &self.hash);
             app.sys_dark = self.sys_dark;
             let mut drv = Driver::new(app, cw as f32 / scale, ch as f32 / scale, reduced_motion());
-            drv.state(now(), ctl.snap());
+            let Some(snap) = self.first_state() else {
+                logf!("no snapshot from the core");
+                let _ = DestroyWindow(hwnd);
+                self.exit();
+                return Ok(());
+            };
+            drv.state(now(), snap);
             self.main = Some(MainWin {
                 hwnd,
                 surf,
@@ -335,11 +425,11 @@ impl Shell {
                 busy: true,
                 dirty: true,
                 shown: false,
+                traced: false,
             });
             self.apply_dark();
             // the window is revealed when app-in starts (render_main), as ui_ready did
             self.render_main();
-            ctl.audio.metering(true);
         }
         Ok(())
     }
@@ -358,25 +448,15 @@ impl Shell {
         }
     }
 
-    fn close_main(&mut self) {
-        let Some(m) = self.main.take() else { return };
-        let ctl = self.ctl.clone();
-        std::thread::spawn(move || ctl.on_main_closed());
-        let hwnd = m.hwnd;
-        drop(m);
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
-        self.release_gfx_if_idle();
-    }
-
+    /// The window was closed. This process ends with it (so every byte it used goes back
+    /// to Windows); the core stays unless "keep running when the window closes" is off.
     fn close_requested(&mut self) {
-        if self.ctl.st.lock().cfg.settings.close_to_tray {
-            // destroyed, not hidden: the idle app keeps no window, swapchain or GPU device
-            self.close_main();
-        } else {
-            self.exit();
+        let to_tray =
+            self.main.as_ref().and_then(|m| m.drv.app.s.as_ref()).is_none_or(|s| s.cfg.settings.close_to_tray);
+        if let Some(o) = &self.ui_out {
+            o.push(if to_tray { ToCore::Closing } else { ToCore::Quit });
         }
+        self.exit();
     }
 
     fn render_main(&mut self) {
@@ -420,8 +500,10 @@ impl Shell {
             self.device_lost();
             return;
         }
-        if !m.shown {
+        if !std::mem::replace(&mut m.traced, true) {
             crate::log::trace("first frame presented");
+        }
+        if !m.shown {
             if m.drv.app.app_t0.is_some_and(|a| t >= a - 0.001) {
                 m.shown = true;
                 unsafe {
@@ -588,7 +670,9 @@ impl Shell {
                 m.minimized = wp.0 as u32 == SIZE_MINIMIZED;
                 if m.minimized != was {
                     // as the page did on visibilitychange
-                    self.ctl.audio.metering(!m.minimized);
+                    if let Some(o) = &self.ui_out {
+                        o.push(ToCore::Metering(!m.minimized));
+                    }
                 }
                 if !m.minimized {
                     self.resize_main();
@@ -656,7 +740,8 @@ impl Shell {
                 }
             }
         }
-        let top = self.ctl.st.lock().cfg.settings.osd_position == "top";
+        let Some(ctl) = &self.ctl else { return };
+        let top = ctl.st.lock().cfg.settings.osd_position == "top";
         let Some(w) = &mut self.osd else { return };
         // centred on the monitor the mouse is on, 40px in from the chosen edge
         unsafe {
@@ -725,7 +810,7 @@ impl Shell {
 
     /// Returns whether the popup still animates.
     fn render_osd(&mut self) -> bool {
-        let accent = crate::gui::color::hex(&self.ctl.accent);
+        let accent = crate::gui::color::hex(self.ctl.as_ref().map_or(sys::BRAND_ACCENT, |c| c.accent.as_str()));
         let reduced = reduced_motion();
         let Some(w) = &mut self.osd else { return false };
         let t = now();
@@ -802,13 +887,15 @@ impl Shell {
                 Some(LRESULT(0))
             }
             WM_SHOW => {
-                self.show_main();
+                self.open_ui();
                 Some(LRESULT(0))
             }
             // broadcasts reach the proxy even while the window is closed: the taskbar's
             // light/dark switch recolours the tray icon
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
-                self.ctl.refresh_tray();
+                if let Some(c) = &self.ctl {
+                    c.refresh_tray();
+                }
                 None
             }
             _ => None,
@@ -1063,28 +1150,72 @@ pub fn proxy() -> windows::core::Result<HWND> {
     }
 }
 
-/// Run the UI thread until Quit.
+/// The hidden window the UI process's reader thread wakes it through.
+pub fn ui_proxy() -> windows::core::Result<HWND> {
+    register(w!("Switchboard.UiProxy"), Some(wndproc))?;
+    register(w!("Switchboard.Main"), Some(wndproc))?;
+    unsafe {
+        let inst = GetModuleHandleW(None)?;
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("Switchboard.UiProxy"),
+            w!("Switchboard"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(inst.into()),
+            None,
+        )
+    }
+}
+
+fn shell(ctl: Option<Arc<Ctl>>, host: Host, rx: Receiver<HostCmd>, ui_out: Option<Arc<Outbox<ToCore>>>) -> Shell {
+    Shell {
+        ctl,
+        host,
+        ui_out,
+        rx,
+        tray: None,
+        gfx: None,
+        main: None,
+        osd: None,
+        exit: false,
+        hash: std::env::var("SWITCHBOARD_PAGE").unwrap_or_default(),
+        sys_dark: !sys::apps_light(),
+    }
+}
+
+/// Core process: run the tray, the OSD and the UI process's lifecycle until Quit.
 pub fn run(ctl: Arc<Ctl>, host: Host, rx: Receiver<HostCmd>, show: bool) {
     now();
-    let hash = std::env::var("SWITCHBOARD_PAGE").unwrap_or_default();
     let tray = tray::create(ctl.clone(), host.clone());
-    SHELL.with(|s| {
-        *s.borrow_mut() = Some(Shell {
-            ctl: ctl.clone(),
-            rx,
-            tray,
-            gfx: None,
-            main: None,
-            osd: None,
-            exit: false,
-            hash,
-            sys_dark: !sys::apps_light(),
-        })
-    });
+    let mut sh = shell(Some(ctl.clone()), host, rx, None);
+    sh.tray = tray;
+    SHELL.with(|s| *s.borrow_mut() = Some(sh));
     ctl.refresh_tray();
     if show {
-        with_shell(|s| s.show_main());
+        with_shell(|s| s.open_ui());
     }
+    message_loop();
+}
+
+/// UI process: run the main window until it closes.
+pub fn run_ui(host: Host, rx: Receiver<HostCmd>, out: Arc<Outbox<ToCore>>) {
+    now();
+    SHELL.with(|s| *s.borrow_mut() = Some(shell(None, host, rx, Some(out))));
+    with_shell(|s| s.show_main());
+    drain_queue();
+    if with_shell(|s| s.exit).unwrap_or(true) {
+        return;
+    }
+    message_loop();
+}
+
+fn message_loop() {
     let mut msg = MSG::default();
     loop {
         unsafe {

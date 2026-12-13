@@ -31,7 +31,7 @@ pub enum Flow {
     Recording,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum DevState {
     Active,
@@ -56,6 +56,60 @@ pub struct Device {
     pub comms: bool,
     pub volume: f32,
     pub muted: bool,
+}
+
+/// How a `Device` arrives over the pipe: `form` is one of a fixed set of names (see
+/// `form_name`), mapped back to its static str.
+#[derive(Deserialize)]
+struct DeviceWire {
+    id: String,
+    flow: Flow,
+    name: String,
+    desc: String,
+    iface: String,
+    state: DevState,
+    form: String,
+    default: bool,
+    comms: bool,
+    volume: f32,
+    muted: bool,
+}
+
+// by hand: deriving would tie the deserializer's lifetime to `'static` because of `form`
+impl<'de> Deserialize<'de> for Device {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Device, D::Error> {
+        DeviceWire::deserialize(d).map(Device::from)
+    }
+}
+
+impl From<DeviceWire> for Device {
+    fn from(w: DeviceWire) -> Device {
+        let form = match w.form.as_str() {
+            "speakers" => "speakers",
+            "line" => "line",
+            "headphones" => "headphones",
+            "microphone" => "microphone",
+            "headset" => "headset",
+            "handset" => "handset",
+            "digital" => "digital",
+            "display" => "display",
+            "network" => "network",
+            _ => "speakers",
+        };
+        Device {
+            id: w.id,
+            flow: w.flow,
+            name: w.name,
+            desc: w.desc,
+            iface: w.iface,
+            state: w.state,
+            form,
+            default: w.default,
+            comms: w.comms,
+            volume: w.volume,
+            muted: w.muted,
+        }
+    }
 }
 
 impl Device {

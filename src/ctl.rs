@@ -6,6 +6,7 @@ use crate::config::{self, Action, Config, DeviceRef, Hotkey, Loaded, RoleSel, Se
 use crate::gui::app::{Backend, Call, HkInfo, Snap};
 use crate::host::{Host, HostCmd};
 use crate::hotkeys::{self, Binding, HotkeyHandle};
+use crate::ipc::{Outbox, ToUi};
 use crate::resolve::{apply_order, heal, resolve};
 use crate::{logf, sys, tray};
 use crossbeam_channel::{select, unbounded, Receiver, Sender};
@@ -206,6 +207,9 @@ impl Ctl {
     }
 
     pub fn emit_state(&self) {
+        if !self.host.ui_open() {
+            return; // nobody to tell; the window gets a fresh snapshot when it opens
+        }
         self.host.send(HostCmd::State(Box::new(self.snap())));
     }
 
@@ -404,6 +408,8 @@ impl Ctl {
         std::thread::spawn(move || me.osd(o));
     }
 
+    /// The window's process is gone: stop metering, and make sure hotkeys are live again
+    /// (it may have died while the editor was listening).
     pub fn on_main_closed(&self) {
         self.audio.metering(false);
         self.suspend_hotkeys(false);
@@ -536,19 +542,20 @@ fn subtitle(flow: Flow, r: Roles) -> String {
 
 // ------------------------------------------------------------ the UI's backend
 
-/// Runs the window's calls in order on one worker thread and posts each result back.
+/// Runs the window's calls in order on one worker thread and sends each result back
+/// to that window's process. The thread ends when the backend is dropped.
 pub struct RealBackend {
     tx: Sender<(u64, Call)>,
 }
 
 impl RealBackend {
-    pub fn new(ctl: Arc<Ctl>) -> RealBackend {
+    pub fn new(ctl: Arc<Ctl>, out: Arc<Outbox<ToUi>>) -> RealBackend {
         let (tx, rx) = unbounded::<(u64, Call)>();
         let c = ctl.clone();
         let _ = std::thread::Builder::new().name("ui-calls".into()).spawn(move || {
             for (ticket, call) in rx {
                 let r = c.ui_call(call);
-                c.host.send(HostCmd::Result(ticket, r));
+                out.push(ToUi::Result { ticket, r });
             }
         });
         RealBackend { tx }
