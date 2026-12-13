@@ -296,12 +296,13 @@ pub fn min_width(text: &str, st: &TextStyle) -> f32 {
     unsafe { o.layout.DetermineMinWidth().unwrap_or(o.w) }
 }
 
-/// Drop layouts not used for a while (call once per frame).
-/// Drop every cached layout (the window closed).
+/// Drop every cached layout, text format, font collection and the DirectWrite factory itself
+/// (the window closed). The next `layout` call builds them again.
 pub fn clear() {
-    with(|c| c.cache.clear())
+    CTX.with(|c| *c.borrow_mut() = None);
 }
 
+/// Drop layouts not used for a while (call once per frame).
 pub fn sweep() {
     with(|c| {
         c.gen += 1;

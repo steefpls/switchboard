@@ -90,3 +90,19 @@ pub fn fullscreen_app_running() -> bool {
         Err(_) => false,
     }
 }
+
+/// Give back what the process no longer uses: compact every heap (returns freed tail
+/// pages to the OS) and trim the working set. Call after the window's memory is released.
+pub fn trim_memory() {
+    use windows::Win32::System::Memory::{GetProcessHeaps, HeapCompact, HEAP_FLAGS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::Win32::System::Threading::SetProcessWorkingSetSize;
+    unsafe {
+        let mut heaps = [windows::Win32::Foundation::HANDLE::default(); 64];
+        let n = (GetProcessHeaps(&mut heaps) as usize).min(heaps.len());
+        for h in &heaps[..n] {
+            HeapCompact(*h, HEAP_FLAGS(0));
+        }
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}

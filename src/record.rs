@@ -303,6 +303,8 @@ struct Run {
     /// when the first state arrives after `start` (get_state resolves 8 ms later)
     boot_at: Option<f64>,
     was_compact: bool,
+    /// `SB_BENCH=1`: draw every stepped frame too and total (layout, draw) time and frames
+    bench: Option<(std::time::Duration, std::time::Duration, u32)>,
 }
 
 const STEP: f64 = 1.0 / 60.0;
@@ -355,7 +357,16 @@ impl Run {
             self.deliver(t);
             self.host_sync();
             if let Some(d) = &mut self.drv {
-                let _ = d.frame(t);
+                let t0 = std::time::Instant::now();
+                let f = d.frame(t);
+                if let Some(b) = &mut self.bench {
+                    let t1 = std::time::Instant::now();
+                    let (w, h) = ((self.w * self.scale).round() as u32, (self.h * self.scale).round() as u32);
+                    let _ = self.gfx.bench_draw(w, h, 96.0 * self.scale, &f.root, d.ui.th.bg);
+                    b.0 += t1 - t0;
+                    b.1 += t1.elapsed();
+                    b.2 += 1;
+                }
             }
             if t >= end - 1e-9 {
                 break;
@@ -603,6 +614,7 @@ pub fn main(scene: &str, out: &str) -> Result<(), String> {
         osd: None,
         boot_at: None,
         was_compact: false,
+        bench: std::env::var_os("SB_BENCH").map(|_| Default::default()),
     };
     for (i, line) in text.lines().enumerate() {
         let line = line.split("//").next().unwrap_or("").trim();
@@ -618,6 +630,10 @@ pub fn main(scene: &str, out: &str) -> Result<(), String> {
                 let _ = d.frame(t);
             }
         }
+    }
+    if let Some((layout, draw, n)) = r.bench {
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / n.max(1) as f64;
+        eprintln!("bench frames={n} layout={:.3} ms/frame draw={:.3} ms/frame", ms(layout), ms(draw));
     }
     Ok(())
 }
