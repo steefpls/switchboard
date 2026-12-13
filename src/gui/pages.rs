@@ -15,14 +15,14 @@ use taffy as tf;
 const RISE: (f32, f32) = (0.5, 0.04);
 
 /// `@keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.985) } }`, out, fill both.
-fn rise(p: f32) -> (f32, f32, f32) {
+pub fn rise(p: f32) -> (f32, f32, f32) {
     let k = OUT.at(p);
     (k, 14.0 * (1.0 - k), 0.985 + 0.015 * k)
 }
 
 impl App {
     /// Progress of a `.rise` that was rendered with the page (fresh), else 1.
-    fn page_rise(&self, ui: &mut Ui<Msg>, id: Id, i: f32, dur: f32, step: f32) -> f32 {
+    pub fn page_rise(&self, ui: &mut Ui<Msg>, id: Id, i: f32, dur: f32, step: f32) -> f32 {
         let page_age = (ui.now - self.page_t0) as f32;
         let age = ui.age(id);
         if age + 0.03 >= page_age {
@@ -54,15 +54,14 @@ impl App {
             .op(k)
             .xf(Xf::default().s(0.985 + 0.015 * k));
         if self.s.is_some() {
-            let content = self.content(ui);
-            app = app.child(self.titlebar(ui)).child(
-                El::new()
-                    .row()
-                    .fill()
-                    .style(|s| s.min_size.height = tf::LengthPercentageAuto::length(0.0))
-                    .child(self.sidebar(ui))
-                    .child(content),
-            );
+            let compact = self.compact();
+            let content = if compact { self.compact_content(ui) } else { self.content(ui) };
+            let bar = self.titlebar(ui, compact);
+            let mut main = El::new().row().fill().style(|s| s.min_size.height = tf::LengthPercentageAuto::length(0.0));
+            if !compact {
+                main = main.child(self.sidebar(ui));
+            }
+            app = app.child(bar).child(main.child(content));
         }
         root = root.child(app);
         root = root.child(self.layer(ui));
@@ -71,7 +70,7 @@ impl App {
 
     // -------------------------------------------------------------- titlebar
 
-    fn titlebar(&mut self, ui: &mut Ui<Msg>) -> El<Msg> {
+    fn titlebar(&mut self, ui: &mut Ui<Msg>, compact: bool) -> El<Msg> {
         let th = ui.th;
         let brand = hid("brand");
         let bh = ui.hov(brand);
@@ -92,7 +91,7 @@ impl App {
                 p.icon_fill("logo_dots", 0.0, 0.0, 20.0, TRANSPARENT, 0.0, WHITE);
             });
         let brand_el = El::new().key(brand).row().center().gap(10.0).hover().child(logo).child(El::text(
-            "Switchboard",
+            if compact { "Quick switch" } else { "Switchboard" },
             TextStyle { ls: 0.2, ..display(13.0, 600.0) },
             th.text2,
         ));
@@ -143,7 +142,25 @@ impl App {
             .pad(0.0, 0.0, 0.0, 16.0)
             .hover()
             .child(brand_el)
-            .child(El::new().row().hpct(1.0).child(min).child(close))
+            .child(
+                El::new()
+                    .row()
+                    .hpct(1.0)
+                    .center()
+                    .opt(compact.then(|| {
+                        ibtn_icon(
+                            ui,
+                            hid("expand"),
+                            "expand",
+                            false,
+                            "Open the full window",
+                            Msg::SetSeg("window_mode", "full"),
+                        )
+                        .mr(4.0)
+                    }))
+                    .child(min)
+                    .child(close),
+            )
     }
 
     // -------------------------------------------------------------- sidebar
@@ -577,6 +594,16 @@ impl App {
         page
     }
 
+    /// (default, communications default), with a click that has not been confirmed yet applied.
+    pub fn role_state(&self, d: &Device) -> (bool, bool) {
+        match &self.opt_default {
+            Some((f, oid, sd, sc)) if *f == d.flow => {
+                (if *sd { *oid == d.id } else { d.default }, if *sc { *oid == d.id } else { d.comms })
+            }
+            _ => (d.default, d.comms),
+        }
+    }
+
     fn card(&mut self, ui: &mut Ui<Msg>, d: &Device, i: usize) -> El<Msg> {
         let th = ui.th;
         let now = ui.now;
@@ -584,12 +611,7 @@ impl App {
         let list = List::Cards(d.flow);
         let active = d.state == DevState::Active;
         let inactive = !active;
-        let (is_def, comms) = match &self.opt_default {
-            Some((f, oid, sd, sc)) if *f == d.flow => {
-                (if *sd { *oid == d.id } else { d.default }, if *sc { *oid == d.id } else { d.comms })
-            }
-            _ => (d.default, d.comms),
-        };
+        let (is_def, comms) = self.role_state(d);
         // pulse when it becomes the default (not while entering)
         let was = self.rendered_default.insert(d.id.clone(), is_def).unwrap_or(is_def);
         if is_def && !was && !ui.is_new(id) && ui.age(id) > 0.5 {
@@ -901,9 +923,7 @@ impl App {
         card
     }
 
-    fn vol_row(&mut self, ui: &mut Ui<Msg>, d: &Device) -> El<Msg> {
-        let th = ui.th;
-        let now = ui.now;
+    pub fn vol_state(&self, d: &Device, now: f64) -> VolState {
         let lv = self.levels.get(&d.id);
         let (lvol, lmuted, shown) = lv.map_or((d.volume, d.muted, 0.0), |l| (l.vol, l.muted, l.shown));
         let muted = if self.recently(&format!("mute:{}", d.id), 700.0, now) {
@@ -916,6 +936,12 @@ impl App {
         } else {
             (lvol * 100.0).round()
         };
+        VolState { muted, val, shown }
+    }
+
+    /// `.mute`: the speaker / microphone button that crossfades to its struck-through twin.
+    pub fn mute_btn(&mut self, ui: &mut Ui<Msg>, d: &Device, muted: bool, size: f32, icon_px: f32) -> El<Msg> {
+        let th = ui.th;
         let mid = hid(("mute", &d.id));
         let rec = d.flow == Flow::Recording;
         let (on_icon, off_icon) = if rec { ("microphone", "micoff") } else { ("speakers", "muted") };
@@ -925,31 +951,37 @@ impl App {
         let off_op = ui.f(mid, "offop", if muted { 1.0 } else { 0.0 }, 0.2, EASE);
         let off_sc = ui.f(mid, "offsc", if muted { 1.0 } else { 0.4 }, 0.4, SPRING);
         let off_rot = ui.f(mid, "offrot", if muted { 0.0 } else { -45.0 }, 0.4, SPRING);
-        let mute = ibtn(
+        ibtn(
             ui,
             mid,
-            30.0,
-            17.0,
+            size,
+            icon_px,
             false,
             if muted { th.err } else { th.text3 },
             if muted { Some(th.err) } else { None },
             move |_, fg| {
-                El::new().wh(17.0, 17.0).paint(move |p, _| {
-                    let m1 = Xf { rot: on_rot, sx: on_sc, sy: on_sc, ..Xf::default() }.matrix(17.0, 17.0);
-                    p.group(m1, on_op, None, |p| p.icon(on_icon, 0.0, 0.0, 17.0, fg, 2.0));
-                    let m2 = Xf { rot: off_rot, sx: off_sc, sy: off_sc, ..Xf::default() }.matrix(17.0, 17.0);
-                    p.group(m2, off_op, None, |p| p.icon(off_icon, 0.0, 0.0, 17.0, fg, 2.0));
+                El::new().wh(icon_px, icon_px).paint(move |p, _| {
+                    let m1 = Xf { rot: on_rot, sx: on_sc, sy: on_sc, ..Xf::default() }.matrix(icon_px, icon_px);
+                    p.group(m1, on_op, None, |p| p.icon(on_icon, 0.0, 0.0, icon_px, fg, 2.0));
+                    let m2 = Xf { rot: off_rot, sx: off_sc, sy: off_sc, ..Xf::default() }.matrix(icon_px, icon_px);
+                    p.group(m2, off_op, None, |p| p.icon(off_icon, 0.0, 0.0, icon_px, fg, 2.0));
                 })
             },
         )
         .tip(if muted { "Unmute" } else { "Mute" })
-        .on_click(Msg::Mute(d.id.clone()));
+        .on_click(Msg::Mute(d.id.clone()))
+    }
 
+    /// `.slider`: the volume track with its live level meter and thumb. `track` is the
+    /// (rest, hover) thickness; the thumb is always 18px.
+    pub fn vol_slider(&mut self, ui: &mut Ui<Msg>, d: &Device, v: &VolState, h: f32, track: (f32, f32)) -> El<Msg> {
+        let th = ui.th;
+        let VolState { muted, val, shown } = *v;
         let slid = hid(("slider", &d.id));
         let drag = self.vol_drag.as_ref().is_some_and(|v| v.0 == d.id);
         let shv = ui.hov(slid) || drag;
         let sdn = ui.down(slid);
-        let track_h = ui.f(slid, "th", if shv { 6.0 } else { 4.0 }, 0.25, SPRING);
+        let track_h = ui.f(slid, "th", if shv { track.1 } else { track.0 }, 0.25, SPRING);
         let lvl = if muted { 0.0 } else { shown.sqrt() * val };
         let lvl = ui.f(slid, "lvl", lvl, 0.07, LINEAR);
         let thumb_ring = if muted { th.text3 } else { th.accent };
@@ -975,14 +1007,14 @@ impl App {
         let t_out = ui.sh(slid, "tout", th_t.0, 0.25, SPRING);
         let t_in = ui.sh(slid, "tin", th_t.1, 0.25, SPRING);
         let t_sc = ui.f(slid, "tsc", th_t.2, 0.3, SPRING);
-        let (track, fill, thumb_bg) = (th.track, if muted { th.text3 } else { th.accent }, th.thumb);
+        let (track_c, fill, thumb_bg) = (th.track, if muted { th.text3 } else { th.accent }, th.thumb);
         let dark = th.dark;
         let meter_end = if dark { mix(WHITE, 0.75, th.accent) } else { mix(BLACK, 0.3, th.accent) };
         let acc = th.accent;
-        let slider = El::new()
+        El::new()
             .key(slid)
             .fill()
-            .h(30.0)
+            .h(h)
             .on_down(Msg::VolDown(d.id.clone()))
             .on_wheel(Msg::VolWheel(d.id.clone()))
             .cursor(Cursor::Pointer)
@@ -990,7 +1022,7 @@ impl App {
                 let ty = (r.h - track_h) / 2.0;
                 let tr = Rect::new(0.0, ty, r.w, track_h);
                 p.group(Affine::ID, 1.0, Some(RRect::new(tr, 2.0)), |p| {
-                    p.fill(RRect::new(tr, 2.0), track);
+                    p.fill(RRect::new(tr, 2.0), track_c);
                     p.fill(RRect::new(Rect::new(0.0, ty, r.w * val / 100.0, track_h), 2.0), fill);
                     let mw = r.w * lvl / 100.0;
                     if mw > 0.5 {
@@ -1013,14 +1045,22 @@ impl App {
                 });
                 // thumb
                 let x = (r.w - 18.0) * val / 100.0;
-                let m = Xf::default().s(t_sc).matrix(18.0, 18.0).then(&Affine::translate(x, 6.0));
+                let m = Xf::default().s(t_sc).matrix(18.0, 18.0).then(&Affine::translate(x, (r.h - 18.0) / 2.0));
                 p.group(m, 1.0, None, |p| {
                     let rr = RRect::new(Rect::new(0.0, 0.0, 18.0, 18.0), 9.0);
                     p.outer(rr, &t_out);
                     p.fill(rr, thumb_bg);
                     p.inner(rr, &t_in);
                 });
-            });
+            })
+    }
+
+    fn vol_row(&mut self, ui: &mut Ui<Msg>, d: &Device) -> El<Msg> {
+        let th = ui.th;
+        let v = self.vol_state(d, ui.now);
+        let mute = self.mute_btn(ui, d, v.muted, 30.0, 17.0);
+        let slider = self.vol_slider(ui, d, &v, 30.0, (4.0, 6.0));
+        let (drag, val) = (self.vol_drag.as_ref().is_some_and(|x| x.0 == d.id), v.val);
         let num_c = ui.c(hid(("volnum", &d.id)), "c", if drag { th.accent_strong } else { th.text2 }, 0.2, EASE);
         let num = El::text(
             format!("{}", val as i32),
@@ -1340,6 +1380,13 @@ fn badge(
         .op(op)
         .xf(Xf { sx: sc, sy: sc, ox: 0.0, oy: 0.5, ..Xf::default() })
         .child(row)
+}
+
+#[derive(Clone, Copy)]
+pub struct VolState {
+    pub muted: bool,
+    pub val: f32,
+    pub shown: f32,
 }
 
 pub fn _theme_unused(_t: &Theme, _r: RoleSel, _a: &Action) {}

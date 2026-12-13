@@ -69,14 +69,24 @@ pub const SETTINGS: &[(&str, &[SetDef])] = &[
     ),
     (
         "Appearance",
-        &[SetDef {
-            k: "theme",
-            icon: "palette",
-            t: "Theme",
-            d: "Accent colour follows Windows.",
-            seg: &[("system", "System"), ("dark", "Dark"), ("light", "Light")],
-            dep: None,
-        }],
+        &[
+            SetDef {
+                k: "theme",
+                icon: "palette",
+                t: "Theme",
+                d: "Accent colour follows Windows.",
+                seg: &[("system", "System"), ("dark", "Dark"), ("light", "Light")],
+                dep: None,
+            },
+            SetDef {
+                k: "window_mode",
+                icon: "window",
+                t: "Window",
+                d: "Compact is a narrow list for switching devices quickly.",
+                seg: &[("full", "Full"), ("compact", "Compact")],
+                dep: None,
+            },
+        ],
     ),
 ];
 
@@ -118,6 +128,7 @@ pub fn setting_str(s: &crate::config::Settings, k: &str) -> String {
         "tray_click" => s.tray_click.clone(),
         "osd_position" => s.osd_position.clone(),
         "theme" => s.theme.clone(),
+        "window_mode" => s.window_mode.clone(),
         _ => String::new(),
     }
 }
@@ -126,6 +137,7 @@ pub fn setting_set_str(s: &mut crate::config::Settings, k: &str, v: &str) {
         "tray_click" => s.tray_click = v.into(),
         "osd_position" => s.osd_position = v.into(),
         "theme" => s.theme = v.into(),
+        "window_mode" => s.window_mode = v.into(),
         _ => {}
     }
 }

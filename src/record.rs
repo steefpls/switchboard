@@ -105,6 +105,7 @@ impl Mock {
                 show_disabled: false,
                 show_unplugged: false,
                 theme: "dark".into(),
+                window_mode: "full".into(),
             },
             hotkeys: vec![
                 Hotkey {
@@ -148,6 +149,7 @@ impl Mock {
                 enabled: false,
                 devices: vec![find("Microphone", "Scarlett 2i2 USB"), find("Headset Microphone", "Arctis Nova 7")],
             },
+            window: Default::default(),
         };
         Mock { devices, cfg, notice: None, accent: "#7c6cff".into(), push_at: None, results: Vec::new() }
     }
@@ -296,6 +298,7 @@ struct Run {
     page: String,
     reduced: bool,
     osd: Option<(crate::ctl::Osd, f64)>,
+    was_compact: bool,
 }
 
 const STEP: f64 = 1.0 / 60.0;
@@ -303,6 +306,23 @@ const STEP: f64 = 1.0 / 60.0;
 impl Run {
     fn now(&self) -> f64 {
         self.clock.get()
+    }
+
+    /// What the window host does on a mode switch: a fixed-width window that fits its list
+    /// (compact), or the usual full-size one.
+    fn host_sync(&mut self) {
+        use crate::gui::compact::*;
+        let Some(d) = &mut self.drv else { return };
+        let compact = d.app.compact();
+        if compact {
+            self.w = COMPACT_W;
+            self.h = d.app.compact_height().clamp(COMPACT_MIN_H, COMPACT_MAX_H);
+        } else if self.was_compact {
+            self.w = 940.0;
+            self.h = 640.0;
+        }
+        self.was_compact = compact;
+        d.resize(self.w, self.h);
     }
 
     /// Advance virtual time, delivering mock events and laying out a frame every 1/60 s.
@@ -313,6 +333,7 @@ impl Run {
             let t = if self.now() + STEP > end - 1e-6 { end } else { self.now() + STEP };
             self.clock.set(t);
             self.deliver(t);
+            self.host_sync();
             if let Some(d) = &mut self.drv {
                 let _ = d.frame(t);
             }
@@ -345,6 +366,7 @@ impl Run {
     }
 
     fn shot(&mut self, name: &str) -> Result<(), String> {
+        self.host_sync();
         let t = self.now();
         let (w, h) = ((self.w * self.scale).round() as u32, (self.h * self.scale).round() as u32);
         let (root, clear) = if let Some((o, t0)) = &self.osd {
@@ -542,6 +564,7 @@ pub fn main(scene: &str, out: &str) -> Result<(), String> {
         page: String::new(),
         reduced: false,
         osd: None,
+        was_compact: false,
     };
     for (i, line) in text.lines().enumerate() {
         let line = line.split("//").next().unwrap_or("").trim();

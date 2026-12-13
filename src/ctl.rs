@@ -56,7 +56,7 @@ pub fn start(host: Host, autostart: bool) -> Result<(Arc<Ctl>, bool), Box<dyn st
     let hk = hotkeys::spawn(hk_tx);
 
     let (cfg, notice) = match config::load() {
-        Loaded::Ok(c) => (c, None),
+        Loaded::Ok(c) => (*c, None),
         Loaded::Corrupt(p) => (
             Config::default(),
             Some(format!(

@@ -252,6 +252,9 @@ impl App {
                 setting_set_str(s, k, v);
                 self.touch("seg", now);
                 self.save_settings(now);
+                if k == "window_mode" {
+                    self.mode_changed(ui);
+                }
             }
             Msg::OpenFolder => self.call(Call::OpenDataFolder, After::Silent),
             Msg::Quit => self.call(Call::Quit, After::Silent),

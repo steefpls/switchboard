@@ -3,6 +3,7 @@
 pub mod anim;
 pub mod app;
 pub mod color;
+pub mod compact;
 pub mod dl;
 pub mod driver;
 pub mod gfx;
