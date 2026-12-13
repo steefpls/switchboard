@@ -28,7 +28,7 @@
     version: 1,
     settings: {
       start_with_windows: true, show_on_login: false, close_to_tray: true, dual_switch: true, osd: true,
-      osd_position: 'bottom', tray_click: 'window', show_disabled: false, show_unplugged: false, theme: 'dark',
+      osd_position: 'bottom', tray_click: 'window', tray_middle_click: true, tray_scroll_volume: true, show_disabled: false, show_unplugged: false, theme: 'dark',
     },
     hotkeys: [
       { id: 1, mods: MOD.ctrl | MOD.alt, vk: 0x31, enabled: true, action: { type: 'switch', device: ref(D('Headphones', 'Scarlett 2i2 USB')), roles: 'both' } },

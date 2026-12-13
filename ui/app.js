@@ -1167,6 +1167,8 @@ const SETTINGS = [
     { k: 'dual_switch', icon: 'phone', t: 'Switch the calls device too', d: 'Clicking a device also makes it the default for Discord, Teams, Zoom and other communication apps.' },
     { k: 'close_to_tray', icon: 'tray', t: 'Keep running when the window closes', d: 'The close button sends Switchboard to the tray instead of quitting.' },
     { k: 'tray_click', icon: 'cycle', t: 'Clicking the tray icon', d: 'Right-click always opens the quick menu.', seg: [['window', 'Opens window'], ['cycle', 'Next output']] },
+    { k: 'tray_middle_click', icon: 'cycle', t: 'Middle-click the tray icon to switch output', d: 'Steps through your favourite outputs, like the cycle hotkey.' },
+    { k: 'tray_scroll_volume', icon: 'speakers', t: 'Scroll over the tray icon to change volume', d: 'Adjusts the default output in 2% steps. Only while the pointer is over the icon.' },
   ]],
   ['On-screen display', [
     { k: 'osd', icon: 'osd', t: 'Show a popup when switching', d: 'A small overlay when a hotkey or auto-switch changes devices. Stays hidden during fullscreen games.' },
