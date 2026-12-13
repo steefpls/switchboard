@@ -465,8 +465,9 @@ impl App {
         }
         if first {
             // the page renders now; app-in starts two frames later, when ui_ready reveals
-            // the window (requestAnimationFrame × 2 in app.js)
-            self.app_t0 = Some(now + 2.0 / 60.0);
+            // the window (requestAnimationFrame × 2 in app.js): 32 ms after the state in the
+            // reference, whose frames land on its 4 ms clock
+            self.app_t0 = Some(now + 0.032);
             self.page_t0 = now;
             self.fresh = true;
             if self.hash == "hotkeys-new" {

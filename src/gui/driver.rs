@@ -109,6 +109,11 @@ impl Driver {
         self.app.next_timer()
     }
 
+    /// A state change due between frames (a deferred `:active` release).
+    pub fn release_due(&self) -> Option<f64> {
+        self.ui.release_due()
+    }
+
     pub fn cursor(&self) -> Cursor {
         self.ui.cursor_override.unwrap_or(self.ui.cursor)
     }

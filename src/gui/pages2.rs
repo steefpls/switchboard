@@ -821,7 +821,7 @@ impl App {
             ty,
             |v| Msg::EdSeg("type", v),
         );
-        let f2 = El::new().col().mb(14.0).child(label("Do this")).child(type_seg);
+        let f2 = El::new().col().mb(14.0).child(label("Do this")).child(type_seg.self_align(tf::AlignSelf::START));
 
         // ---- device picker
         let mut pk = Vec::new();
@@ -976,14 +976,14 @@ impl App {
             El::new()
                 .col()
                 .child(label("Which devices"))
-                .child(flow_seg)
+                .child(flow_seg.self_align(tf::AlignSelf::START))
                 .child(El::text(flow_hint, wrapped(body(12.0)), th.text3).mt(7.0)),
         );
         let c3 = self.collapse(
             ui,
             hid(("col-roles", live)),
             ty == "switch" || ty == "cycle",
-            El::new().col().child(label("Make it the")).child(roles_seg),
+            El::new().col().child(label("Make it the")).child(roles_seg.self_align(tf::AlignSelf::START)),
         );
 
         let test = btn(ui, hid(("hk-test", live)), Btn::Ghost, false, Some("play"), "Test", false, Msg::EdTest)

@@ -37,7 +37,7 @@ impl App {
         let now = ui.now;
         // `html.ready` (app-in) is set two animation frames after the first render, which
         // already started the page's own rise animations
-        let t0 = *self.app_t0.get_or_insert(now + 2.0 / 60.0);
+        let t0 = *self.app_t0.get_or_insert(now + 0.032);
         let p = anim_progress((now - t0) as f32, 0.55, 0.0);
         if p < 1.0 {
             ui.mark_busy();
@@ -118,7 +118,9 @@ impl App {
                 th.text2
             };
             let bg = ui.c(id, "bg", bg_t, 0.15, EASE);
-            let fg = ui.c(id, "fg", fg_t, 0.15, EASE);
+            // black until the first state sets the theme (see nav_item)
+            let boot = ui.f_from(id, "boot", 0.0, 1.0, 0.15, EASE);
+            let fg = BLACK.lerp(ui.c(id, "fg", fg_t, 0.15, EASE), boot);
             let op = if ui.down(id) { 0.75 } else { 1.0 };
             El::new()
                 .key(id)
@@ -217,14 +219,18 @@ impl App {
                 }
                 Page::Auto => {
                     let did = hid("auto-dot");
-                    let sc = ui.f(did, "sc", if auto_on { 1.0 } else { 0.0 }, 0.35, SPRING);
+                    // 1.0's dot is in the page's HTML without `.on`, which the first render adds:
+                    // it springs in from scale(0) at startup
+                    let sc = ui.f_from(did, "sc", 0.0, if auto_on { 1.0 } else { 0.0 }, 0.35, SPRING);
                     let ok = th.ok;
-                    let breathe = if auto_on {
-                        ui.mark_busy();
-                        let p = loop_progress((now % 1000.0) as f32, 2.6);
-                        keyframes(&[(0.0, 0.0), (0.5, 4.0), (1.0, 0.0)], p, EASE_IN_OUT)
-                    } else {
-                        0.0
+                    // `breathe` runs from the moment `.on` is set
+                    let breathe = match ui.held(did, "on", auto_on) {
+                        Some(age) => {
+                            ui.mark_busy();
+                            let p = loop_progress(age, 2.6);
+                            keyframes(&[(0.0, 0.0), (0.5, 4.0), (1.0, 0.0)], p, EASE_IN_OUT)
+                        }
+                        None => 0.0,
                     };
                     let halo = mix(ok, 0.25, TRANSPARENT);
                     Some(El::new().key(did).wh(7.0, 7.0).shrink(0.0).xf(Xf::default().s(sc)).paint(move |p, r| {
@@ -281,10 +287,20 @@ impl App {
         let dn = ui.down(id);
         let base = if subtle { th.text3 } else { th.text2 };
         let fg_t = if hv || active { th.text } else { base };
-        let fg = ui.c(id, "fg", fg_t, 0.2, EASE);
+        // 1.0 styles the sidebar before its first state sets the theme, so every colour starts
+        // black and transitions in (color .2s); the active icon's accent arrives a frame later,
+        // and an oklab colour transitions in oklab
+        let boot = ui.f_from(id, "boot", 0.0, 1.0, 0.2, EASE);
+        let fg = BLACK.lerp(ui.c(id, "fg", fg_t, 0.2, EASE), boot);
         let bg = ui.c(id, "bg", if hv { th.surface } else { TRANSPARENT }, 0.2, EASE);
         // .ni has its own colour transition (accent when active, else the item's colour)
         let ic = ui.c(id, "ic", if active { th.accent_strong } else { fg_t }, 0.2, EASE);
+        let ic = if active {
+            let k = ui.fd_from(id, "boot-ni", 0.0, 1.0, 0.2, 0.008, EASE);
+            mix(ic, k, BLACK)
+        } else {
+            BLACK.lerp(ic, boot)
+        };
         let (tx, sc) = if dn {
             (0.0, 0.88)
         } else if hv {

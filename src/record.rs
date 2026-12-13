@@ -296,6 +296,8 @@ struct Run {
     page: String,
     reduced: bool,
     osd: Option<(crate::ctl::Osd, f64)>,
+    /// when the first state arrives after `start` (get_state resolves 8 ms later)
+    boot_at: Option<f64>,
 }
 
 const STEP: f64 = 1.0 / 60.0;
@@ -310,8 +312,24 @@ impl Run {
         let end = self.now() + dt;
         loop {
             // the last step absorbs float drift instead of leaving a near-zero extra frame
-            let t = if self.now() + STEP > end - 1e-6 { end } else { self.now() + STEP };
+            let mut t = if self.now() + STEP > end - 1e-6 { end } else { self.now() + STEP };
+            // the first state arrives between frames: step to it
+            if let Some(b) = self.boot_at.filter(|&b| b < t - 1e-9) {
+                t = b;
+            }
+            if let Some(r) =
+                self.drv.as_ref().and_then(|d| d.release_due()).filter(|&r| r > self.now() + 1e-9 && r < t - 1e-9)
+            {
+                t = r;
+            }
             self.clock.set(t);
+            if self.boot_at.is_some_and(|b| b <= t + 1e-9) {
+                self.boot_at = None;
+                let s = self.mock.borrow().snap();
+                if let Some(d) = &mut self.drv {
+                    d.state(t, s);
+                }
+            }
             self.deliver(t);
             if let Some(d) = &mut self.drv {
                 let _ = d.frame(t);
@@ -396,13 +414,11 @@ impl Run {
                 let mut app = App::new(be, &self.page);
                 app.sys_dark = true;
                 let mut d = Driver::new(app, self.w, self.h, self.reduced);
-                // get_state resolves after 8 ms, then the first render
+                // get_state resolves after 8 ms, then the first render; like the reference's
+                // clock, the scene's own time keeps running from here
                 d.frame(t);
                 self.drv = Some(d);
-                self.advance(0.008);
-                let s = self.mock.borrow().snap();
-                let now = self.now();
-                self.drv.as_mut().unwrap().state(now, s);
+                self.boot_at = Some(t + 0.008);
             }
             "osd" => {
                 // osd <warn 0|1> <icon> <title> | <subtitle>
@@ -444,7 +460,10 @@ impl Run {
             }
             "wheel" => {
                 let (x, y, n) = (f(1)?, f(2)?, f(3)?);
-                self.drv()?.wheel(t, x, y, n);
+                // the pointer moves there first, as compare.py's does
+                let d = self.drv()?;
+                d.pointer_move(t, x, y);
+                d.wheel(t, x, y, n);
             }
             "key" => {
                 let (vk, mods) = parse_key(a[1])?;
@@ -542,6 +561,7 @@ pub fn main(scene: &str, out: &str) -> Result<(), String> {
         page: String::new(),
         reduced: false,
         osd: None,
+        boot_at: None,
     };
     for (i, line) in text.lines().enumerate() {
         let line = line.split("//").next().unwrap_or("").trim();
